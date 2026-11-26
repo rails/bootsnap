@@ -88,7 +88,8 @@ The `bootsnap precompile` command uses `--app-root`, `BOOTSNAP_APP_ROOT`, or the
 
 `require 'bootsnap/setup'` behavior can be changed using environment variables:
 
-- `BOOTSNAP_CACHE_DIR` allows to define the cache location. Defaults to `tmp/cache` inside the application root.
+- `BOOTSNAP_CACHE_DIR` allows to define the cache location. Defaults to `tmp/cache` inside the application root,
+  if it is set with `BOOTSNAP_APP_ROOT` or inferred from the `config` directory, otherwise it must be set.
 - `BOOTSNAP_APP_ROOT` allows to define the application root, see [Application root](#application-root).
 - `BOOTSNAP_CONFIG` allows to change the default config location (`config/bootsnap.rb` inside the application root).
 - `DISABLE_BOOTSNAP` allows to entirely disable bootsnap.
@@ -381,6 +382,25 @@ Example:
 ```bash
 $ bundle exec bootsnap precompile --gemfile app/ lib/ config/
 ```
+
+## Relocatable cache
+
+Cache entries for files under the [application root](#application-root) are keyed by their path
+relative to it, so a cache built in one location
+can be reused after the application is moved, e.g. built in CI or a Docker build stage and deployed elsewhere.
+Files outside of the app root, like system gems, are still keyed by their absolute path, while gems installed
+inside it (e.g. `vendor/bundle`) are relocatable too.
+
+This applies to YAML files on all Ruby versions, and to Ruby files only on Ruby 4.1 and newer,
+as older versions store the source path in the compiled bytecode.
+
+A few things to keep in mind:
+
+- `bootsnap precompile` must use the same application root as the application does at runtime, otherwise the
+  precompiled entries won't be found. Use `--app-root` or `BOOTSNAP_APP_ROOT` if it isn't the current directory.
+- File modification times are part of the cache validation, so they must be preserved when moving the application
+  (e.g. `mv`, `cp -a`), or `BOOTSNAP_REVALIDATE` must be enabled when running it.
+- Multiple applications must not share the same cache directory, as their files would map to the same entries.
 
 ## Known issues
 

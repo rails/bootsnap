@@ -21,6 +21,8 @@ module Bootsnap
           -File.expand_path(path)
         end
       end
+      # Trailing separator so `/app` doesn't match `/app-old`.
+      @app_root_prefix = @app_root && -File.join(@app_root, "")
     end
 
     def log_stats!
@@ -185,6 +187,16 @@ module Bootsnap
     else
       def absolute_path?(path)
         path.start_with?("/")
+      end
+    end
+
+    # Keys are made relative (no leading separator) so they can never
+    # collide with the absolute path of a file outside the app root.
+    def normalize_path(absolute_path)
+      if @app_root_prefix && absolute_path.start_with?(@app_root_prefix)
+        absolute_path.byteslice(@app_root_prefix.bytesize, absolute_path.bytesize)
+      else
+        absolute_path
       end
     end
 

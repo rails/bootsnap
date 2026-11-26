@@ -212,7 +212,7 @@ module Bootsnap
         end
 
         help = <<~HELP
-          Path to the application root. Defaults to the current directory
+          Path to the application root. Defaults to BOOTSNAP_APP_ROOT or the current directory
         HELP
         opts.on("--app-root DIR", help.strip) do |dir|
           self.app_root = dir

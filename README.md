@@ -51,6 +51,7 @@ this is loaded, the sooner it can start optimizing things)
 require 'bootsnap'
 env = ENV['RAILS_ENV'] || "development"
 Bootsnap.setup(
+  app_root:             Dir.pwd,
   cache_dir:            'tmp/cache',          # Path to your cache
   ignore_directories:   ['node_modules'],     # Directory names to skip.
   development_mode:     env == 'development', # Current working environment, e.g. RACK_ENV, RAILS_ENV, etc

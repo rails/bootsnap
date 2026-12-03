@@ -52,8 +52,8 @@ class CompileCacheISeqTest < Minitest::Test
 
   def test_source_encoding_does_not_depend_on_default_internal
     fixtures = {
-      "utf8" => ["# encoding: UTF-8\n# frozen_string_literal: true\n'fée'\n", Encoding::UTF_8],
-      "latin1" => ["# encoding: ISO-8859-1\n# frozen_string_literal: true\n'caf\xE9'\n".b, Encoding::ISO_8859_1],
+      "utf8" => ["# encoding: UTF-8\n# frozen_string_literal: true\n'fée'.itself\n", Encoding::UTF_8],
+      "latin1" => ["# encoding: ISO-8859-1\n# frozen_string_literal: true\n'caf\xE9'.itself\n".b, Encoding::ISO_8859_1],
     }
 
     fixtures.each do |name, (source, encoding)|
@@ -65,7 +65,7 @@ class CompileCacheISeqTest < Minitest::Test
           2.times do
             result = Bootsnap::CompileCache::ISeq.fetch(path).eval
             assert_equal encoding, result.encoding
-            assert_equal source.b.lines.last.strip[1...-1], result.b
+            assert_equal source.b.lines.last.strip[1...-8], result.b
             assert_predicate result, :frozen?
           end
         end

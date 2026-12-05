@@ -16,6 +16,7 @@ module Bootsnap
 
     def test_default_setup
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -34,6 +35,7 @@ module Bootsnap
       ENV["ENV"] = "something"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: false,
         load_path_cache: true,
@@ -52,6 +54,7 @@ module Bootsnap
       ENV["DISABLE_BOOTSNAP_LOAD_PATH_CACHE"] = "something"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: false,
@@ -70,6 +73,7 @@ module Bootsnap
       ENV["DISABLE_BOOTSNAP_COMPILE_CACHE"] = "something"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -95,6 +99,7 @@ module Bootsnap
       ENV["BOOTSNAP_LOG"] = "something"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -114,6 +119,7 @@ module Bootsnap
       ENV["BOOTSNAP_IGNORE_DIRECTORIES"] = "foo,bar"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -132,6 +138,7 @@ module Bootsnap
       ENV["BOOTSNAP_READONLY"] = "something"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -148,6 +155,7 @@ module Bootsnap
       ENV["BOOTSNAP_READONLY"] = "false"
 
       Bootsnap.expects(:setup).with(
+        app_root: Dir.pwd,
         cache_dir: @tmp_dir,
         development_mode: true,
         load_path_cache: true,
@@ -166,7 +174,7 @@ module Bootsnap
       skip("Need a working Process.fork to test in isolation") unless Process.respond_to?(:fork)
 
       pid = fork do
-        Bootsnap.setup(cache_dir: @tmp_dir)
+        Bootsnap.setup(app_root: Dir.pwd, cache_dir: @tmp_dir)
 
         assert_equal("#{@tmp_dir}/bootsnap", Bootsnap.cache_dir)
       end

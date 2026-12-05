@@ -39,6 +39,9 @@ Metrics/ClassLength:
 Metrics/CyclomaticComplexity:
   Enabled: false
 
+Metrics/BlockNesting:
+  Enabled: false
+
 Metrics/ModuleLength:
   Enabled: false
 

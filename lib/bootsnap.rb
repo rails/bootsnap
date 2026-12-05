@@ -10,7 +10,7 @@ module Bootsnap
   RUBY_CACHE_KEY = RUBY_DESCRIPTION.gsub(/\s\+\wJIT/, "").freeze
 
   class << self
-    attr_reader :cache_dir, :logger
+    attr_reader :cache_dir, :logger, :app_root
 
     def log_stats!
       stats = {hit: 0, revalidated: 0, miss: 0, stale: 0}
@@ -47,6 +47,7 @@ module Bootsnap
     end
 
     def setup(
+      app_root:,
       cache_dir:,
       development_mode: true,
       load_path_cache: true,
@@ -62,6 +63,7 @@ module Bootsnap
         warn("Bootsnap.setup `compile_cache_json` argument is deprecated and has no effect")
       end
 
+      @app_root = -app_root
       @cache_dir = "#{cache_dir}/bootsnap"
 
       if load_path_cache
@@ -86,7 +88,7 @@ module Bootsnap
 
     def load_config(config_path)
       if config_path
-        config_path = File.expand_path(config_path)
+        config_path = File.expand_path(config_path, @app_root)
         if File.exist?(config_path)
           require(config_path)
         end
@@ -148,6 +150,7 @@ module Bootsnap
         end
 
         setup(
+          app_root: ENV["BOOTSNAP_APP_ROOT"] || Dir.pwd,
           cache_dir: cache_dir,
           development_mode: development_mode,
           load_path_cache: enabled?("BOOTSNAP_LOAD_PATH_CACHE"),
@@ -174,6 +177,15 @@ module Bootsnap
     else
       def absolute_path?(path)
         path.start_with?("/")
+      end
+    end
+
+    def normalize_path(absolute_path)
+      if @app_root && absolute_path.start_with?(@app_root)
+        absolute_path = absolute_path.to_s
+        absolute_path.delete_prefix(@app_root)
+      else
+        absolute_path
       end
     end
 

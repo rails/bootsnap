@@ -20,11 +20,12 @@ module Bootsnap
 
     attr_reader :cache_dir, :argv
 
-    attr_accessor :compile_gemfile, :exclude, :verbose, :iseq, :yaml, :jobs
+    attr_accessor :compile_gemfile, :exclude, :verbose, :iseq, :yaml, :jobs, :app_root
 
     def initialize(argv)
       @argv = argv
       self.cache_dir = ENV.fetch("BOOTSNAP_CACHE_DIR", "tmp/cache")
+      self.app_root = ENV.fetch("BOOTSNAP_APP_ROOT") { Dir.pwd }
       self.compile_gemfile = false
       self.exclude = nil
       self.verbose = false
@@ -43,7 +44,8 @@ module Bootsnap
           yaml: yaml,
           revalidation: true,
         )
-        Bootsnap.load_config(ENV["BOOTSNAP_CONFIG"] || "config/bootsnap.rb")
+        Bootsnap.app_root = app_root
+        Bootsnap.load_config(ENV["BOOTSNAP_CONFIG"] || File.join(Bootsnap.app_root, "config", "bootsnap.rb"))
 
         @work_pool = WorkerPool.create(size: jobs, jobs: {
           ruby: method(:precompile_ruby),
@@ -207,6 +209,13 @@ module Bootsnap
         HELP
         opts.on("--cache-dir DIR", help.strip) do |dir|
           self.cache_dir = dir
+        end
+
+        help = <<~HELP
+          Path to the application root. Defaults to the current directory
+        HELP
+        opts.on("--app-root DIR", help.strip) do |dir|
+          self.app_root = dir
         end
 
         help = <<~HELP

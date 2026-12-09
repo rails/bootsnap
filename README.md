@@ -52,6 +52,7 @@ require 'bootsnap'
 env = ENV['RAILS_ENV'] || "development"
 Bootsnap.setup(
   cache_dir:            'tmp/cache',          # Path to your cache
+  app_root:             Dir.pwd,              # Optional, path to your application, see "Application root" below.
   ignore_directories:   ['node_modules'],     # Directory names to skip.
   development_mode:     env == 'development', # Current working environment, e.g. RACK_ENV, RAILS_ENV, etc
   load_path_cache:      true,                 # Optimize the LOAD_PATH with a cache
@@ -70,12 +71,26 @@ speeds up the loading of individual source files, Spring keeps a copy of a pre-b
 on hand to completely skip parts of the boot process the next time it's needed. The two tools work
 well together.
 
+### Application root
+
+Bootsnap needs to know where your application is located, e.g. to locate `config/bootsnap.rb`.
+It is exposed as `Bootsnap.app_root`, with symlinks resolved, and is determined in this order:
+
+1. The `app_root:` argument of `Bootsnap.setup`, or the `BOOTSNAP_APP_ROOT` environment variable.
+2. The parent of the `config` directory `bootsnap/setup` was required from (or `Bootsnap.setup` was called from),
+   e.g. `config/boot.rb`.
+3. `Bundler.root`, if Bundler is loaded.
+4. The current working directory.
+
+The `bootsnap precompile` command uses `--app-root`, `BOOTSNAP_APP_ROOT`, or the current working directory.
+
 ### Environment variables
 
 `require 'bootsnap/setup'` behavior can be changed using environment variables:
 
-- `BOOTSNAP_CACHE_DIR` allows to define the cache location.
-- `BOOTSNAP_CONFIG` allows to change the default config location (`config/bootsnap.rb`).
+- `BOOTSNAP_CACHE_DIR` allows to define the cache location. Defaults to `tmp/cache` inside the application root.
+- `BOOTSNAP_APP_ROOT` allows to define the application root, see [Application root](#application-root).
+- `BOOTSNAP_CONFIG` allows to change the default config location (`config/bootsnap.rb` inside the application root).
 - `DISABLE_BOOTSNAP` allows to entirely disable bootsnap.
 - `DISABLE_BOOTSNAP_LOAD_PATH_CACHE` allows to disable load path caching.
 - `DISABLE_BOOTSNAP_COMPILE_CACHE` allows to disable ISeq and YAML caches.
@@ -338,7 +353,7 @@ But it can also be used for more fine grained logic, or to implement all sort of
 ```ruby
 # config/bootsnap.rb
 gems_root = File.join(Bundler.bundle_path.cleanpath, "")
-app_root =  File.join(Dir.pwd, "")
+app_root = File.join(Bootsnap.app_root, "")
 Bootsnap::CompileCache::ISeq.compiler_selector = ->(path) do
   # Enable `frozen_string_literal: true` for app code, but not gems.
 

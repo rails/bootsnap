@@ -1,5 +1,10 @@
 # Unreleased
 
+* Add `Bootsnap.app_root`, configurable via the `app_root:` argument of `Bootsnap.setup`, the `BOOTSNAP_APP_ROOT`
+  environment variable, or `bootsnap precompile --app-root`. When not configured it is inferred from the location
+  of the `config` directory bootsnap was set up from, then `Bundler.root`, then the current directory.
+  The default `config/bootsnap.rb` is now looked up inside the application root rather than the current directory.
+
 * Remove support for Psych 3.x and older. If Psych version is lower than 4, YAML caching is unsupported.
 * Preserve the filename in `Psych::SyntaxError` raised when loading or compiling invalid YAML files through the YAML compile cache.
 

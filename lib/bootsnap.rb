@@ -10,7 +10,18 @@ module Bootsnap
   RUBY_CACHE_KEY = RUBY_DESCRIPTION.gsub(/\s\+\wJIT/, "").freeze
 
   class << self
-    attr_reader :cache_dir, :logger
+    attr_reader :cache_dir, :logger, :app_root
+
+    def app_root=(path)
+      @app_root = if path
+        path = path.to_s
+        begin
+          -File.realpath(path)
+        rescue Errno::ENOENT
+          -File.expand_path(path)
+        end
+      end
+    end
 
     def log_stats!
       stats = {hit: 0, revalidated: 0, miss: 0, stale: 0}
@@ -48,6 +59,7 @@ module Bootsnap
 
     def setup(
       cache_dir:,
+      app_root: nil,
       development_mode: true,
       load_path_cache: true,
       ignore_directories: nil,
@@ -62,6 +74,7 @@ module Bootsnap
         warn("Bootsnap.setup `compile_cache_json` argument is deprecated and has no effect")
       end
 
+      self.app_root = app_root || infer_app_root(caller_locations(1))
       @cache_dir = "#{cache_dir}/bootsnap"
 
       if load_path_cache
@@ -96,7 +109,7 @@ module Bootsnap
     def enable_frozen_string_literal(app_only: false)
       if app_only
         gems_root = File.join(Bundler.bundle_path.cleanpath, "")
-        app_root =  File.join(Dir.pwd, "")
+        app_root = File.join(Bootsnap.app_root || Dir.pwd, "")
         Bootsnap::CompileCache::ISeq.default_compiler = Bootsnap::CompileCache::ISeq::DEFAULT
         Bootsnap::CompileCache::ISeq.compiler_selector = lambda { |path|
           # Enable `frozen_string_literal: true` for app code, but not gems.
@@ -122,32 +135,30 @@ module Bootsnap
       development_mode = ["", nil, "development"].include?(env)
 
       if enabled?("BOOTSNAP")
+        locations = caller_locations(1)
+        app_root = ENV["BOOTSNAP_APP_ROOT"] || app_root_from_stack(locations)
         cache_dir = ENV["BOOTSNAP_CACHE_DIR"]
         unless cache_dir
-          config_dir_frame = caller.detect do |line|
-            line.include?("/config/")
-          end
-
-          unless config_dir_frame
+          unless app_root
             $stderr.puts("[bootsnap/setup] couldn't infer cache directory! Either:")
             $stderr.puts("[bootsnap/setup]   1. require bootsnap/setup from your application's config directory; or")
-            $stderr.puts("[bootsnap/setup]   2. Define the environment variable BOOTSNAP_CACHE_DIR")
+            $stderr.puts("[bootsnap/setup]   2. Define the environment variable BOOTSNAP_APP_ROOT; or")
+            $stderr.puts("[bootsnap/setup]   3. Define the environment variable BOOTSNAP_CACHE_DIR")
 
             raise("couldn't infer bootsnap cache directory")
           end
 
-          path = config_dir_frame.split(/:\d+:/).first
-          path = File.dirname(path) until File.basename(path) == "config"
-          app_root = File.dirname(path)
-
           cache_dir = File.join(app_root, "tmp", "cache")
         end
+
+        app_root ||= infer_app_root(locations)
 
         ignore_directories = if ENV.key?("BOOTSNAP_IGNORE_DIRECTORIES")
           ENV["BOOTSNAP_IGNORE_DIRECTORIES"].split(",")
         end
 
         setup(
+          app_root: app_root,
           cache_dir: cache_dir,
           development_mode: development_mode,
           load_path_cache: enabled?("BOOTSNAP_LOAD_PATH_CACHE"),
@@ -156,7 +167,7 @@ module Bootsnap
           readonly: bool_env("BOOTSNAP_READONLY"),
           revalidation: bool_env("BOOTSNAP_REVALIDATE"),
           ignore_directories: ignore_directories,
-          config_path: ENV["BOOTSNAP_CONFIG"] || "config/bootsnap.rb",
+          config_path: ENV["BOOTSNAP_CONFIG"] || File.join(app_root, "config", "bootsnap.rb"),
         )
 
         if ENV["BOOTSNAP_LOG"]
@@ -189,6 +200,32 @@ module Bootsnap
     alias_method :rb_get_path, :rb_get_path
 
     private
+
+    def infer_app_root(locations)
+      ENV["BOOTSNAP_APP_ROOT"] || app_root_from_stack(locations) || bundler_root || Dir.pwd
+    end
+
+    def app_root_from_stack(locations)
+      own_dir = File.join(__dir__, "")
+      locations.each do |location|
+        path = location.absolute_path
+        next if path.nil? || path.start_with?(own_dir)
+
+        dir = File.dirname(path)
+        until (parent = File.dirname(dir)) == dir
+          return parent if File.basename(dir) == "config"
+
+          dir = parent
+        end
+      end
+      nil
+    end
+
+    def bundler_root
+      ::Bundler.root.to_s if bundler?
+    rescue ::Bundler::GemfileNotFound
+      nil
+    end
 
     def enabled?(key)
       !ENV["DISABLE_#{key}"]

@@ -12,6 +12,26 @@ module Bootsnap
       @cache_dir = File.expand_path("tmp/cache/bootsnap/compile-cache")
     end
 
+    def teardown
+      super
+      Bootsnap.app_root = nil
+    end
+
+    def test_precompile_defaults_app_root_to_pwd
+      root = File.realpath(Dir.pwd)
+      Bootsnap.expects(:load_config).with(File.join(root, "config", "bootsnap.rb"))
+      assert_equal 0, CLI.new(["precompile", "-j", "0", "--no-iseq", "--no-yaml"]).run
+      assert_equal root, Bootsnap.app_root
+    end
+
+    def test_precompile_app_root_option
+      FileUtils.mkdir_p("app")
+      root = File.realpath("app")
+      Bootsnap.expects(:load_config).with(File.join(root, "config", "bootsnap.rb"))
+      assert_equal 0, CLI.new(["precompile", "-j", "0", "--no-iseq", "--no-yaml", "--app-root", "app"]).run
+      assert_equal root, Bootsnap.app_root
+    end
+
     def test_precompile_single_file
       skip_unless_iseq
       path = Help.set_file("a.rb", "a = a = 3", 100)

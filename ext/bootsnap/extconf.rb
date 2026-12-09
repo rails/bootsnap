@@ -6,6 +6,8 @@ if %w[ruby truffleruby].include?(RUBY_ENGINE)
   have_func "fdatasync", "unistd.h"
   have_func "fstatat", "sys/stat.h"
   have_struct_member "struct dirent", "d_type", "dirent.h"
+  have_func "rb_iseq_load_from_binary", "ruby.h"
+  have_func "ruby_xfree_sized", "ruby.h"
 
   unless RUBY_PLATFORM.match?(/mswin|mingw|cygwin/)
     append_cppflags ["-D_GNU_SOURCE"] # Needed of O_NOATIME

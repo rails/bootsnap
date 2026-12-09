@@ -35,6 +35,10 @@
 #define O_NOATIME 0
 #endif
 
+#ifndef HAVE_RUBY_XFREE_SIZED
+#define ruby_xfree_sized(ptr, size) ruby_xfree(ptr)
+#endif
+
 /* 1000 is an arbitrary limit; FNV64 plus some slashes brings the cap down to
  * 981 for the cache dir */
 #define MAX_CACHEPATH_SIZE 1000
@@ -110,6 +114,8 @@ static VALUE bs_readonly_set(VALUE self, VALUE enabled);
 static VALUE bs_revalidation_set(VALUE self, VALUE enabled);
 static VALUE bs_compile_option_crc32_set(VALUE self, VALUE crc32_v);
 static VALUE bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
+static VALUE bs_rb_fetch_iseq(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
+static VALUE bs_release_iseq_buffer(VALUE self);
 static VALUE bs_rb_precompile(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler);
 
 /* Helpers */
@@ -125,10 +131,10 @@ static int cache_key_equal_slow_path(struct bs_cache_key * current_key, struct b
 static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_key *old_key, int cache_fd, const char ** errno_provenance);
 
 static void bs_cache_key_digest(struct bs_cache_key * key, const VALUE input_data);
-static VALUE bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args);
+static VALUE bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq);
 static VALUE bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler);
 static int open_current_file(const char * path, struct bs_cache_key * key, const char ** errno_provenance);
-static int fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance);
+static int fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance, bool direct_iseq);
 static uint64_t get_ruby_version_digest(void);
 
 /*
@@ -286,6 +292,11 @@ Init_bootsnap(void)
   rb_mBootsnap_CompileCache_Native = rb_define_module_under(rb_mBootsnap_CompileCache, "Native");
   rb_cBootsnap_CompileCache_UNCOMPILABLE = rb_const_get(rb_mBootsnap_CompileCache, rb_intern("UNCOMPILABLE"));
   rb_global_variable(&rb_cBootsnap_CompileCache_UNCOMPILABLE);
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+  rb_define_const(rb_mBootsnap_CompileCache_Native, "DIRECT_ISEQ_LOAD", Qtrue);
+#else
+  rb_define_const(rb_mBootsnap_CompileCache_Native, "DIRECT_ISEQ_LOAD", Qfalse);
+#endif
 
   base_ruby_version_digest = get_ruby_version_digest();
 
@@ -300,6 +311,8 @@ Init_bootsnap(void)
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "readonly=", bs_readonly_set, 1);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "revalidation=", bs_revalidation_set, 1);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "fetch", bs_rb_fetch, 6);
+  rb_define_module_function(rb_mBootsnap_CompileCache_Native, "fetch_iseq", bs_rb_fetch_iseq, 6);
+  rb_define_module_function(rb_mBootsnap_CompileCache_Native, "release_iseq_buffer", bs_release_iseq_buffer, 0);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "precompile", bs_rb_precompile, 5);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "compile_option_crc32=", bs_compile_option_crc32_set, 1);
 
@@ -520,7 +533,7 @@ static void bs_cache_key_digest(struct bs_cache_key *key,
  * conversions on the ruby VALUE arguments before passing them along.
  */
 static VALUE
-bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args)
+bs_rb_fetch_impl(VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args, bool direct_iseq)
 {
   FilePathValue(path_v);
   FilePathValue(key_v);
@@ -530,7 +543,20 @@ bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE
   /* generate cache path to cache_path */
   bs_cache_path(cachedir_v, namespace_v, key_v, &cache_path);
 
-  return bs_fetch(RSTRING_PTR(path_v), path_v, cache_path, handler, args);
+  return bs_fetch(RSTRING_PTR(path_v), path_v, cache_path, handler, args, direct_iseq);
+}
+
+static VALUE
+bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args)
+{
+  return bs_rb_fetch_impl(cachedir_v, namespace_v, path_v, key_v, handler, args, false);
+}
+
+static VALUE
+bs_rb_fetch_iseq(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args)
+{
+  Check_Type(args, T_STRING);
+  return bs_rb_fetch_impl(cachedir_v, namespace_v, path_v, key_v, handler, args, true);
 }
 
 /*
@@ -689,8 +715,121 @@ open_cache_file(const char * path, struct bs_cache_key * key, const char ** errn
  * Data is returned via the output_data parameter, which, if there's no error
  * or exception, will be the final data returnable to the user.
  */
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+struct iseq_load_data {
+  const char * buffer;
+  size_t size;
+  VALUE path;
+};
+
+static VALUE
+try_iseq_load_from_binary(VALUE arg)
+{
+  struct iseq_load_data * data = (struct iseq_load_data *)arg;
+  return rb_iseq_load_from_binary(data->buffer, data->size, data->path, data->path);
+}
+
+#define ISEQ_BUFFER_MIN_CAPA (4 * 1024)
+#define ISEQ_BUFFER_MAX_CAPA (64 * 1024)
+
+/* Reused across fetches during boot, released by Bootsnap.unload_cache!.
+ * Larger payloads, or a re-entrant fetch, get their own allocation. */
+static char * iseq_buffer = NULL;
+static size_t iseq_buffer_capa = 0;
+static bool iseq_buffer_in_use = false;
+
+static char *
+iseq_buffer_acquire(size_t size)
+{
+  if (iseq_buffer_in_use || size > ISEQ_BUFFER_MAX_CAPA) {
+    return ruby_xmalloc(size);
+  }
+
+  if (iseq_buffer_capa < size) {
+    size_t capa = iseq_buffer_capa ? iseq_buffer_capa : ISEQ_BUFFER_MIN_CAPA;
+    while (capa < size) capa *= 2;
+
+    if (iseq_buffer) ruby_xfree_sized(iseq_buffer, iseq_buffer_capa);
+    iseq_buffer = NULL;
+    iseq_buffer_capa = 0;
+    iseq_buffer = ruby_xmalloc(capa);
+    iseq_buffer_capa = capa;
+  }
+
+  iseq_buffer_in_use = true;
+  return iseq_buffer;
+}
+
+static void
+iseq_buffer_release(char * buffer, size_t size)
+{
+  if (buffer == iseq_buffer) {
+    iseq_buffer_in_use = false;
+  } else {
+    ruby_xfree_sized(buffer, size);
+  }
+}
+#endif
+
+static VALUE
+bs_release_iseq_buffer(VALUE self)
+{
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+  if (iseq_buffer && !iseq_buffer_in_use) {
+    ruby_xfree_sized(iseq_buffer, iseq_buffer_capa);
+    iseq_buffer = NULL;
+    iseq_buffer_capa = 0;
+  }
+#endif
+  return Qnil;
+}
+
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
 static int
-fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance)
+fetch_cached_iseq(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance)
+{
+  char * buffer = iseq_buffer_acquire(data_size);
+  ssize_t nread = read(fd, buffer, data_size);
+  if (nread < 0) {
+    int err = errno;
+    iseq_buffer_release(buffer, data_size);
+    errno = err;
+    *errno_provenance = "bs_fetch:fetch_cached_iseq:read";
+    return ERROR_WITH_ERRNO;
+  }
+  if (nread != data_size) {
+    iseq_buffer_release(buffer, data_size);
+    return CACHE_STALE;
+  }
+
+  struct iseq_load_data data = {
+    .buffer = buffer,
+    .size = (size_t)nread,
+    .path = args,
+  };
+  int state;
+  *output_data = rb_protect(try_iseq_load_from_binary, (VALUE)&data, &state);
+
+  if (state && rb_obj_is_kind_of(rb_errinfo(), rb_eRuntimeError)) {
+    /* Let the Ruby handler report and reject the broken binary. */
+    rb_set_errinfo(Qnil);
+    VALUE storage_data = rb_str_new(buffer, nread);
+    iseq_buffer_release(buffer, data_size);
+    *exception_tag = bs_storage_to_output(handler, args, storage_data, output_data);
+  } else {
+    iseq_buffer_release(buffer, data_size);
+    *exception_tag = state;
+  }
+
+  if (*output_data == rb_cBootsnap_CompileCache_UNCOMPILABLE) {
+    return CACHE_UNCOMPILABLE;
+  }
+  return 0;
+}
+#endif
+
+static int
+fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance, bool direct_iseq)
 {
   ssize_t nread;
   int ret;
@@ -703,6 +842,13 @@ fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * 
     ret = ERROR_WITH_ERRNO;
     goto done;
   }
+
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+  if (direct_iseq) {
+    return fetch_cached_iseq(fd, data_size, handler, args, output_data, exception_tag, errno_provenance);
+  }
+#endif
+
   storage_data = rb_str_buf_new(data_size);
   nread = read(fd, RSTRING_PTR(storage_data), data_size);
   if (nread < 0) {
@@ -906,7 +1052,7 @@ bs_read_contents(int fd, size_t size, const char ** errno_provenance)
  *   - Return storage_to_output(storage_data)
  */
 static VALUE
-bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args)
+bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq)
 {
   struct bs_cache_key cached_key, current_key;
   int cache_fd = -1, current_fd = -1;
@@ -977,7 +1123,7 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
     /* Fetch the cache data and return it if we're able to load it successfully */
     res = fetch_cached_data(
       cache_fd, (ssize_t)cached_key.data_size, handler, args,
-      &output_data, &exception_tag, &errno_provenance
+      &output_data, &exception_tag, &errno_provenance, direct_iseq
     );
     if (exception_tag != 0) goto raise;
     else if (res == CACHE_UNCOMPILABLE) {

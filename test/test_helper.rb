@@ -118,6 +118,24 @@ module CompileCacheISeqHelper
   end
 end
 
+# These tests exercise the generic Native.fetch through a stubbed ISeq handler,
+# but Native.fetch_iseq bypasses storage_to_output on cache hits.
+module GenericNativeFetchHelper
+  def setup
+    super
+    native = Bootsnap::CompileCache::Native
+    @original_fetch_iseq = native.method(:fetch_iseq)
+    native.define_singleton_method(:fetch_iseq, native.method(:fetch))
+  end
+
+  def teardown
+    if @original_fetch_iseq
+      Bootsnap::CompileCache::Native.define_singleton_method(:fetch_iseq, @original_fetch_iseq)
+    end
+    super
+  end
+end
+
 module LoadPathCacheHelper
   def setup
     skip("Unsupported platform") unless Bootsnap::LoadPathCache.supported?

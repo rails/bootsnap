@@ -5,6 +5,7 @@ require "test_helper"
 class CompileCacheHandlerErrorsTest < Minitest::Test
   include CompileCacheISeqHelper
   include TmpdirHelper
+  include GenericNativeFetchHelper
 
   # now test three failure modes of each handler method:
   #   1. unexpected type

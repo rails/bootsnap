@@ -5,6 +5,7 @@ require "test_helper"
 class CompileCacheTest < Minitest::Test
   include CompileCacheISeqHelper
   include TmpdirHelper
+  include GenericNativeFetchHelper
 
   def teardown
     super

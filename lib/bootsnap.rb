@@ -130,6 +130,7 @@ module Bootsnap
 
     def unload_cache!
       LoadPathCache.unload!
+      CompileCache::Native.release_iseq_buffer if defined?(CompileCache::Native)
     end
 
     def default_setup

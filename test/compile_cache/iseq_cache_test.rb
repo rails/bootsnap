@@ -11,6 +11,67 @@ class CompileCacheISeqTest < Minitest::Test
     Bootsnap::CompileCache::ISeq.fetch("a.rb")
   end
 
+  def test_direct_iseq_load_skips_storage_to_output_on_hit
+    skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
+
+    compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
+    path = File.expand_path(Help.set_file("a.rb", "40 + 2", 100))
+    fetch = -> { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
+
+    fetch.call # miss, populates the cache
+
+    calls = 0
+    trace = TracePoint.new(:call) { |tp| calls += 1 if tp.method_id == :storage_to_output }
+    iseq = trace.enable { fetch.call }
+
+    assert_equal 0, calls
+    assert_instance_of RubyVM::InstructionSequence, iseq
+    assert_equal 42, iseq.eval
+    assert_equal path, iseq.path
+  end
+
+  def test_direct_iseq_load_broken_binary_falls_back_to_handler
+    skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
+
+    compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
+    path = File.expand_path(Help.set_file("a.rb", "40 + 2", 100))
+    fetch = -> { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
+    fetch.call
+
+    entry = Dir["#{Bootsnap::CompileCache::ISeq.cache_dir}#{compiler.namespace}/**/*"].find { |f| File.file?(f) }
+    content = File.binread(entry)
+    content[32 + 12, 4] = [0xFFFFFFFF].pack("L") # ibf header `size` field, larger than the payload
+    File.binwrite(entry, content)
+
+    result = nil
+    _out, err = capture_io { result = fetch.call }
+    assert_match(/rejecting broken binary/, err)
+    assert_equal 42, result.eval
+  end
+
+  def test_direct_iseq_load_buffer_reuse_and_release
+    skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
+
+    compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
+    small = File.expand_path(Help.set_file("small.rb", "40 + 2", 100))
+    large_source = [*(1..2000).map { |i| "def m#{i}(a, b = #{i}); a + b + #{i}; end" }, "m2000(1)"].join("\n")
+    large = File.expand_path(Help.set_file("large.rb", large_source, 100))
+    fetch = ->(path) { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
+    [small, large].each(&fetch) # miss, populates the cache
+
+    large_entry = Dir["#{Bootsnap::CompileCache::ISeq.cache_dir}#{compiler.namespace}/**/*"].max_by { |f| File.size(f) }
+    assert_operator File.size(large_entry), :>, 64 * 1024, "large.rb should exceed the reusable buffer"
+
+    3.times do
+      assert_equal 42, fetch.call(small).eval
+      assert_equal 4001, fetch.call(large).eval
+    end
+
+    Bootsnap::CompileCache::Native.release_iseq_buffer
+    Bootsnap::CompileCache::Native.release_iseq_buffer
+    assert_equal 42, fetch.call(small).eval
+  end
+
   def test_compiler_selector
     compiler_selector = Bootsnap::CompileCache::ISeq.compiler_selector
 

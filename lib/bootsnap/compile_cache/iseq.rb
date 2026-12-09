@@ -176,7 +176,7 @@ module Bootsnap
           end
 
           if cache_dir
-            Bootsnap::CompileCache::Native.fetch(
+            Bootsnap::CompileCache::Native.fetch_iseq(
               cache_dir,
               compiler.namespace,
               abspath,

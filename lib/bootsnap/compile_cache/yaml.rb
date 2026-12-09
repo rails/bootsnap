@@ -95,10 +95,14 @@ module Bootsnap
             return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
           end
 
+          abspath = File.realpath(path)
+          cache_key = Bootsnap.normalize_path(abspath)
+
           CompileCache::Native.fetch(
             CompileCache::YAML.cache_dir,
             nil,
-            File.realpath(path),
+            abspath,
+            cache_key,
             CompileCache::YAML::SafeLoad,
             kwargs,
           )
@@ -116,10 +120,14 @@ module Bootsnap
             return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
           end
 
+          abspath = File.realpath(path)
+          cache_key = Bootsnap.normalize_path(abspath)
+
           CompileCache::Native.fetch(
             CompileCache::YAML.cache_dir,
             nil,
-            File.realpath(path),
+            abspath,
+            cache_key,
             CompileCache::YAML::UnsafeLoad,
             kwargs,
           )
@@ -139,10 +147,14 @@ module Bootsnap
         def precompile(path)
           return false unless CompileCache::YAML.supported_internal_encoding?
 
+          abspath = path.to_s
+          cache_key = Bootsnap.normalize_path(abspath)
+
           CompileCache::Native.precompile(
             cache_dir,
             nil,
-            path.to_s,
+            abspath,
+            cache_key,
             self,
           )
         end

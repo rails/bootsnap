@@ -4,7 +4,8 @@
   environment variable, or `bootsnap precompile --app-root`. When not configured it is inferred from the location
   of the `config` directory bootsnap was set up from, then `Bundler.root`, then the current directory.
   The default `config/bootsnap.rb` is now looked up inside the application root rather than the current directory.
-
+* Cache entries for files under `Bootsnap.app_root` are keyed by their relative path, so the cache can be reused
+  after moving the application. Ruby files only benefit from this on Ruby 4.1+.
 * Remove support for Psych 3.x and older. If Psych version is lower than 4, YAML caching is unsupported.
 * Preserve the filename in `Psych::SyntaxError` raised when loading or compiling invalid YAML files through the YAML compile cache.
 

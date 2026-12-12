@@ -1,5 +1,7 @@
 # Unreleased
 
+# 1.27.0
+
 * Add `Bootsnap.app_root`, configurable via the `app_root:` argument of `Bootsnap.setup`, the `BOOTSNAP_APP_ROOT`
   environment variable, or `bootsnap precompile --app-root`. When not configured it is inferred from the location
   of the `config` directory bootsnap was set up from, then `Bundler.root`, then the current directory.

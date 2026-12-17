@@ -25,7 +25,9 @@ module Bootsnap
       if yaml
         if supported?
           require_relative "compile_cache/yaml"
-          Bootsnap::CompileCache::YAML.install!(cache_dir)
+          if Bootsnap::CompileCache::YAML.supported?
+            Bootsnap::CompileCache::YAML.install!(cache_dir)
+          end
         elsif $VERBOSE
           warn("[bootsnap/setup] YAML parsing caching is not supported on this implementation of Ruby")
         end

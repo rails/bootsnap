@@ -38,12 +38,16 @@ module Bootsnap
       require "bootsnap/compile_cache"
 
       fix_default_encoding do
-        Bootsnap::CompileCache.setup(
+        CompileCache.setup(
           cache_dir: cache_dir,
           iseq: iseq,
           yaml: yaml,
           revalidation: true,
         )
+
+        self.iseq &&= CompileCache::ISeq.supported?
+        self.yaml &&= CompileCache::YAML.supported?
+
         Bootsnap.app_root = app_root
         Bootsnap.load_config(ENV["BOOTSNAP_CONFIG"] || File.join(Bootsnap.app_root, "config", "bootsnap.rb"))
 

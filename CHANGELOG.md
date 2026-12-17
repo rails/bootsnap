@@ -1,5 +1,8 @@
 # Unreleased
 
+* Fix `YAML.load_file` raising `NameError` when Psych 3.x is used: the YAML compile cache patch is no longer
+  installed, and YAML precompilation is skipped, when Psych version is lower than 4.
+
 # 1.27.0
 
 * Add `Bootsnap.app_root`, configurable via the `app_root:` argument of `Bootsnap.setup`, the `BOOTSNAP_APP_ROOT`

@@ -161,8 +161,16 @@ module Bootsnap
 
         def install!(cache_dir)
           self.cache_dir = cache_dir
+
+          return unless supported?
+
           init!
           ::YAML.singleton_class.prepend(Patch)
+        end
+
+        def supported?
+          require "yaml" unless defined?(::YAML)
+          ::YAML.name == "Psych" && Gem::Version.new(::YAML::VERSION) >= Gem::Version.new("4")
         end
 
         def input_to_storage(contents, path)
@@ -181,11 +189,8 @@ module Bootsnap
         end
 
         def init!
-          require "yaml"
           require "msgpack"
           require "date"
-
-          return if ::YAML::VERSION < "4"
 
           unless const_defined?(:NoTagsVisitor)
             visitor = Class.new(Psych::Visitors::NoAliasRuby) do

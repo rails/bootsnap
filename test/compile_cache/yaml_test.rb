@@ -293,6 +293,12 @@ class CompileCacheYAMLTest < Minitest::Test
     Bootsnap::CompileCache::Native.revalidation = false
   end
 
+  def test_precompile_with_unsupported_psych
+    Bootsnap::CompileCache::YAML.stub(:supported?, false) do
+      refute Bootsnap::CompileCache::YAML.precompile("a.yml")
+    end
+  end
+
   private
 
   def with_default_encoding_internal(encoding)

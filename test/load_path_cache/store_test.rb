@@ -18,6 +18,7 @@ module Bootsnap
 
       def teardown
         FileUtils.rm_rf(@dir)
+        Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
       end
 
       attr_reader(:store)
@@ -38,6 +39,19 @@ module Bootsnap
 
         store3 = Store.new(@path)
         assert_equal("c", store3.get("a"))
+      end
+
+      def test_store_owned_by_another_user_is_ignored
+        skip("File ownership isn't checked on Windows") if Gem.win_platform?
+        skip("Files owned by root are always trusted") if Process.euid == 0
+
+        store.transaction { store.set("a", "b") }
+        other_uid = Process.euid + 1
+        Process.stubs(:euid).returns(other_uid)
+
+        assert_output(nil, /\[bootsnap\] Ignoring cache entry #{Regexp.escape(@path)}/) do
+          assert_nil Store.new(@path).get("a")
+        end
       end
 
       def test_modification_of_loaded_store

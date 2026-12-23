@@ -116,7 +116,9 @@ Bootsnap cache misses can be monitored though a callback:
 Bootsnap.instrumentation = ->(event, path) { puts "#{event} #{path}" }
 ```
 
-`event` is either `:hit`, `:miss`, `:stale` or `:revalidated`.
+`event` is either `:hit`, `:miss`, `:stale`, `:revalidated` or `:untrusted`.
+`:untrusted` means a cache entry was ignored because it isn't owned by the current user, root, or the owner
+of the source file. See [Cache directory permissions](#cache-directory-permissions).
 You can also call `Bootsnap.log!` as a shortcut to log all events to STDERR.
 
 To turn instrumentation back off you can set it to nil:
@@ -401,6 +403,21 @@ A few things to keep in mind:
 - File modification times are part of the cache validation, so they must be preserved when moving the application
   (e.g. `mv`, `cp -a`), or `BOOTSNAP_REVALIDATE` must be enabled when running it.
 - Multiple applications must not share the same cache directory, as their files would map to the same entries.
+
+## Cache directory permissions
+
+Cache entries contain compiled Ruby code that is executed when loaded, so anyone able to write to the cache
+directory can run code as the user running the application. The cache directory must not be writable by
+users you don't trust, e.g. it shouldn't be group-writable on a shared host or located in a world-writable directory.
+
+As a safeguard, bootsnap ignores cache entries that aren't owned by a trusted user:
+
+- Compile cache entries must be owned by the current user, root, or the owner of the corresponding source file.
+  This allows to precompile the cache as the user deploying the application and run it as a different user.
+- The load path cache must be owned by the current user or root.
+
+Ignored entries are reported as `:untrusted` [instrumentation](#instrumentation) events, and a warning is emitted
+the first time it happens in a process.
 
 ## Known issues
 

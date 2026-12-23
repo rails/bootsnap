@@ -26,7 +26,7 @@ module Bootsnap
     end
 
     def log_stats!
-      stats = {hit: 0, revalidated: 0, miss: 0, stale: 0}
+      stats = {hit: 0, revalidated: 0, miss: 0, stale: 0, untrusted: 0}
       self.instrumentation = ->(event, _path) { stats[event] += 1 }
       Kernel.at_exit do
         stats.each do |event, count|
@@ -57,6 +57,17 @@ module Bootsnap
 
     def _instrument(event, path)
       @instrumentation.call(event, path)
+    end
+
+    def _warn_untrusted_cache(cache_path)
+      return if @untrusted_cache_warned
+
+      @untrusted_cache_warned = true
+      warn(
+        "[bootsnap] Ignoring cache entry #{cache_path} as it isn't owned by a trusted user. " \
+        "Further untrusted entries won't be reported. " \
+        "See https://github.com/rails/bootsnap#cache-directory-permissions",
+      )
     end
 
     def setup(

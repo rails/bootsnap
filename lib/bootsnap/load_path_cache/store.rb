@@ -73,6 +73,14 @@ module Bootsnap
       def load_data
         @data = begin
           data = File.open(@store_path, binmode: true, encoding: Encoding::BINARY) do |io|
+            # The cache decides which files `require` loads, so only trust it if it was
+            # written by ourselves or root.
+            owner = io.stat.uid
+            unless owner == Process.euid || owner == 0
+              Bootsnap._warn_untrusted_cache(@store_path)
+              next
+            end
+
             MessagePack.load(io, freeze: true)
           end
           if data.is_a?(Hash) && data[VERSION_KEY] == CURRENT_VERSION

@@ -92,8 +92,8 @@ module Bootsnap
       def test_retry_on_collision
         retries = sequence("retries")
 
-        MessagePack.expects(:dump).in_sequence(retries).raises(Errno::EEXIST.new("File exists @ rb_sysopen"))
-        MessagePack.expects(:dump).in_sequence(retries).returns(1)
+        Bootsnap::Serializer.expects(:dump).in_sequence(retries).raises(Errno::EEXIST.new("File exists @ rb_sysopen"))
+        Bootsnap::Serializer.expects(:dump).in_sequence(retries).returns(1)
         File.expects(:rename).in_sequence(retries)
 
         store.transaction { store.set("a", 1) }
@@ -107,7 +107,7 @@ module Bootsnap
       end
 
       def test_ignore_read_only_filesystem
-        MessagePack.expects(:dump).raises(Errno::EROFS.new("Read-only file system @ rb_sysopen"))
+        Bootsnap::Serializer.expects(:dump).raises(Errno::EROFS.new("Read-only file system @ rb_sysopen"))
         store.transaction { store.set("a", 1) }
         refute(File.exist?(@path))
       end

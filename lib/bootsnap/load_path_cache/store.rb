@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "../explicit_require"
-
-Bootsnap::ExplicitRequire.with_gems("msgpack") { require "msgpack" }
+require "bootsnap/bootsnap"
 
 module Bootsnap
   module LoadPathCache
@@ -81,7 +79,7 @@ module Bootsnap
               next
             end
 
-            MessagePack.load(io, freeze: true)
+            Serializer.load(io.read, 0, true, false)
           end
           if data.is_a?(Hash) && data[VERSION_KEY] == CURRENT_VERSION
             data
@@ -89,14 +87,8 @@ module Bootsnap
             default_data
           end
         # handle malformed data due to upgrade incompatibility
-        rescue Errno::ENOENT, MessagePack::MalformedFormatError, MessagePack::UnknownExtTypeError, EOFError
+        rescue Errno::ENOENT, Serializer::Error
           default_data
-        rescue ArgumentError => error
-          if error.message.include?("negative array size")
-            default_data
-          else
-            raise
-          end
         end
       end
 
@@ -109,7 +101,7 @@ module Bootsnap
         # `encoding:` looks redundant wrt `binwrite`, but necessary on windows
         # because binary is part of mode.
         File.open(tmp, mode: exclusive_write, binmode: true, encoding: Encoding::BINARY) do |io|
-          MessagePack.dump(@data, io)
+          io.write(Serializer.dump(@data))
         end
         File.rename(tmp, @store_path)
       rescue Errno::EEXIST

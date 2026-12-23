@@ -1,5 +1,7 @@
 # Unreleased
 
+# 1.27.1
+
 * Ignore cache entries not owned by the current user, root, or the source file owner, as anyone able to write
   to the cache directory could otherwise execute code as the application user.
   [GHSA-g89x-j74c-fw84](https://github.com/rails/bootsnap/security/advisories/GHSA-g89x-j74c-fw84)

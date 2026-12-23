@@ -12,6 +12,17 @@ class CompileCacheTest < Minitest::Test
     Bootsnap::CompileCache::Native.readonly = false
     Bootsnap::CompileCache::Native.revalidation = false
     Bootsnap.instrumentation = nil
+    Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
+    Bootsnap::CompileCache::Native._test_euid = nil if Bootsnap::CompileCache::Native.respond_to?(:_test_euid=)
+  end
+
+  # Makes the files we create look like they were written by another user,
+  # as actually creating such files requires root.
+  def pretend_to_be_another_user
+    skip("File ownership isn't checked on Windows") unless Bootsnap::CompileCache::Native.respond_to?(:_test_euid=)
+    skip("Files owned by root are always trusted") if Process.euid == 0
+
+    Bootsnap::CompileCache::Native._test_euid = Process.euid + 1
   end
 
   def test_compile_option_crc32
@@ -267,6 +278,38 @@ class CompileCacheTest < Minitest::Test
     load(file_path)
 
     assert_equal [[:stale, "a.rb"]], calls
+  end
+
+  def test_untrusted_cache_entry_is_ignored_and_warns_once
+    pretend_to_be_another_user
+    source = "/etc/hosts"
+    skip("Requires a source file owned by root") unless File.exist?(source) && File.stat(source).uid == 0
+
+    events = []
+    Bootsnap.instrumentation = ->(event, _path) { events << event }
+
+    _, err = capture_io do
+      3.times do
+        actual = Bootsnap::CompileCache::Native.fetch(@tmp_dir, nil, source, source, TestHandler, nil)
+        assert_equal "NEATO #{source.upcase}", actual
+      end
+    end
+
+    assert_equal %i[miss untrusted untrusted], events
+    assert_equal 1, err.scan("[bootsnap] Ignoring cache entry").size
+  end
+
+  def test_cache_entry_owned_by_source_owner_is_trusted
+    pretend_to_be_another_user
+    file_path = Help.set_file("a.rb", "a = a = 3", 100)
+
+    calls = []
+    Bootsnap.instrumentation = ->(event, path) { calls << [event, path] }
+
+    load(file_path)
+    load(file_path)
+
+    assert_equal [[:miss, "a.rb"], [:hit, "a.rb"]], calls
   end
 
   def test_instrumentation_does_not_swallow_handler_exception

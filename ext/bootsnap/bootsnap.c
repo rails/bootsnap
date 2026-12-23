@@ -95,12 +95,18 @@ static uint64_t current_ruby_version_digest = 0;
 /* Current umask */
 static mode_t current_umask;
 
+#ifndef _WIN32
+/* Cached to save a syscall per entry, it's refreshed before rejecting one. */
+static uid_t current_euid;
+#endif
+
 /* Bootsnap::CompileCache::{Native, Uncompilable} */
 static VALUE rb_mBootsnap;
 static VALUE rb_mBootsnap_CompileCache_Native;
 static VALUE rb_cBootsnap_CompileCache_UNCOMPILABLE;
 static ID instrumentation_method;
-static VALUE sym_hit, sym_miss, sym_stale, sym_revalidated;
+static ID warn_untrusted_cache_method;
+static VALUE sym_hit, sym_miss, sym_stale, sym_revalidated, sym_untrusted;
 static bool instrumentation_enabled = false;
 static bool readonly = false;
 static bool revalidation = false;
@@ -112,6 +118,9 @@ static ID id_storage_to_output, id_input_to_output, id_input_to_storage;
 static VALUE bs_instrumentation_enabled_set(VALUE self, VALUE enabled);
 static VALUE bs_readonly_set(VALUE self, VALUE enabled);
 static VALUE bs_revalidation_set(VALUE self, VALUE enabled);
+#ifndef _WIN32
+static VALUE bs_test_euid_set(VALUE self, VALUE uid);
+#endif
 static VALUE bs_compile_option_crc32_set(VALUE self, VALUE crc32_v);
 static VALUE bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
 static VALUE bs_rb_fetch_iseq(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
@@ -301,20 +310,29 @@ Init_bootsnap(void)
   base_ruby_version_digest = get_ruby_version_digest();
 
   instrumentation_method = rb_intern("_instrument");
+  warn_untrusted_cache_method = rb_intern("_warn_untrusted_cache");
 
   sym_hit = ID2SYM(rb_intern("hit"));
   sym_miss = ID2SYM(rb_intern("miss"));
   sym_stale = ID2SYM(rb_intern("stale"));
   sym_revalidated = ID2SYM(rb_intern("revalidated"));
+  sym_untrusted = ID2SYM(rb_intern("untrusted"));
 
   rb_define_module_function(rb_mBootsnap, "instrumentation_enabled=", bs_instrumentation_enabled_set, 1);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "readonly=", bs_readonly_set, 1);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "revalidation=", bs_revalidation_set, 1);
+#ifndef _WIN32
+  rb_define_module_function(rb_mBootsnap_CompileCache_Native, "_test_euid=", bs_test_euid_set, 1);
+#endif
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "fetch", bs_rb_fetch, 6);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "fetch_iseq", bs_rb_fetch_iseq, 6);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "release_iseq_buffer", bs_release_iseq_buffer, 0);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "precompile", bs_rb_precompile, 5);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "compile_option_crc32=", bs_compile_option_crc32_set, 1);
+
+#ifndef _WIN32
+  current_euid = geteuid();
+#endif
 
   current_umask = umask(0777);
   umask(current_umask);
@@ -339,6 +357,24 @@ bs_instrumentation(VALUE event, VALUE path)
        // If it didn't raise it _might_ have rescued so we should restore errinfo.
        rb_set_errinfo(saved_errinfo);
     }
+}
+
+static VALUE
+try_warn_untrusted_cache(VALUE cache_path)
+{
+  return rb_funcall(rb_mBootsnap, warn_untrusted_cache_method, 1, cache_path);
+}
+
+static int
+bs_warn_untrusted_cache(const char * cache_path)
+{
+  int exception_tag = 0;
+  VALUE saved_errinfo = rb_errinfo();
+  rb_protect(try_warn_untrusted_cache, rb_str_new_cstr(cache_path), &exception_tag);
+  if (exception_tag == 0) {
+    rb_set_errinfo(saved_errinfo);
+  }
+  return exception_tag;
 }
 
 static VALUE
@@ -641,6 +677,62 @@ open_current_file(const char * path, struct bs_cache_key * key, const char ** er
 #define CACHE_MISS -2
 #define CACHE_STALE -3
 #define CACHE_UNCOMPILABLE -4
+#define CACHE_UNTRUSTED -5
+
+#ifndef _WIN32
+/* Only meant for tests, as creating files owned by another user requires root. */
+static bool test_euid_set = false;
+
+static uid_t
+bs_geteuid(void)
+{
+  return test_euid_set ? current_euid : geteuid();
+}
+
+static VALUE
+bs_test_euid_set(VALUE self, VALUE uid)
+{
+  test_euid_set = !NIL_P(uid);
+  current_euid = test_euid_set ? NUM2UIDT(uid) : geteuid();
+  return uid;
+}
+#endif
+
+/*
+ * Cache entries are executed or deserialized without further validation, so we only
+ * trust entries written by ourselves, root, or the owner of the source file, who could
+ * just as well modify the source directly.
+ */
+static bool
+bs_trusted_owner_p(int cache_fd, int current_fd)
+{
+#ifdef _WIN32
+  return true;
+#else
+  struct stat statbuf;
+  if (fstat(cache_fd, &statbuf) < 0) {
+    return false;
+  }
+  uid_t cache_owner = statbuf.st_uid;
+  if (cache_owner == current_euid || cache_owner == 0) {
+    return true;
+  }
+
+  /* The process may have switched user since, e.g. a server dropping privileges after boot. */
+  uid_t euid = bs_geteuid();
+  if (euid != current_euid) {
+    current_euid = euid;
+    if (cache_owner == euid) {
+      return true;
+    }
+  }
+
+  if (fstat(current_fd, &statbuf) < 0) {
+    return false;
+  }
+  return cache_owner == statbuf.st_uid;
+#endif
+}
 
 /*
  * Read the cache key from the given fd, which must have position 0 (e.g.
@@ -669,10 +761,11 @@ bs_read_key(int fd, struct bs_cache_key * key)
  *   - 0 (OK, key was loaded)
  *   - CACHE_MISS (-2)
  *   - CACHE_STALE (-3)
+ *   - CACHE_UNTRUSTED (-5)
  *   - ERROR_WITH_ERRNO (-1, errno is set)
  */
 static int
-open_cache_file(const char * path, struct bs_cache_key * key, const char ** errno_provenance)
+open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, const char ** errno_provenance)
 {
   int fd, res;
 
@@ -689,6 +782,11 @@ open_cache_file(const char * path, struct bs_cache_key * key, const char ** errn
   #ifdef _WIN32
   setmode(fd, O_BINARY);
   #endif
+
+  if (!bs_trusted_owner_p(fd, current_fd)) {
+    close(fd);
+    return CACHE_UNTRUSTED;
+  }
 
   res = bs_read_key(fd, key);
   if (res < 0) {
@@ -1075,10 +1173,21 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
   }
 
   /* Open the cache key if it exists, and read its cache key in */
-  cache_fd = open_cache_file(cache_path, &cached_key, &errno_provenance);
-  if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE) {
+  cache_fd = open_cache_file(cache_path, &cached_key, current_fd, &errno_provenance);
+  if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE || cache_fd == CACHE_UNTRUSTED) {
     /* This is ok: valid_cache remains false, we re-populate it. */
-    bs_instrumentation(cache_fd == CACHE_MISS ? sym_miss : sym_stale, path_v);
+    VALUE event;
+    if (cache_fd == CACHE_STALE) {
+      event = sym_stale;
+    } else if (cache_fd == CACHE_UNTRUSTED) {
+      event = sym_untrusted;
+    } else {
+      event = sym_miss;
+    }
+    bs_instrumentation(event, path_v);
+    if (cache_fd == CACHE_UNTRUSTED && (exception_tag = bs_warn_untrusted_cache(cache_path)) != 0) {
+      goto raise;
+    }
   } else if (cache_fd < 0) {
     exception_message = rb_str_new_cstr(cache_path);
     goto fail_errno;
@@ -1250,8 +1359,8 @@ bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler)
   if (current_fd < 0) goto fail;
 
   /* Open the cache key if it exists, and read its cache key in */
-  cache_fd = open_cache_file(cache_path, &cached_key, &errno_provenance);
-  if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE) {
+  cache_fd = open_cache_file(cache_path, &cached_key, current_fd, &errno_provenance);
+  if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE || cache_fd == CACHE_UNTRUSTED) {
     /* This is ok: valid_cache remains false, we re-populate it. */
   } else if (cache_fd < 0) {
     goto fail;

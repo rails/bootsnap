@@ -1,5 +1,9 @@
 # Unreleased
 
+* Ignore cache entries not owned by the current user, root, or the source file owner, as anyone able to write
+  to the cache directory could otherwise execute code as the application user.
+  [GHSA-g89x-j74c-fw84](https://github.com/rails/bootsnap/security/advisories/GHSA-g89x-j74c-fw84)
+
 * Fix `YAML.load_file` raising `NameError` when Psych 3.x is used: the YAML compile cache patch is no longer
   installed, and YAML precompilation is skipped, when Psych version is lower than 4.
 

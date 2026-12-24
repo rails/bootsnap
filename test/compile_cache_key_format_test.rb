@@ -150,6 +150,40 @@ class CompileCacheKeyFormatTest < Minitest::Test
     assert_equal("NEATO B.RB", actual)
   end
 
+  module ContentsHandler
+    def self.input_to_storage(input, _path)
+      input
+    end
+
+    def self.storage_to_output(data, _kwargs)
+      data
+    end
+  end
+
+  def test_source_changed_between_stat_and_read
+    cache_dir = File.join(@tmp_dir, "compile_cache")
+    target = Help.set_file("a.rb", "foo = 1", 100)
+
+    # The miss event fires after the source was stat'ed but before it is opened.
+    Bootsnap.instrumentation = lambda { |event, _path|
+      Help.set_file(target, "foo = 1234567", 200) if event == :miss
+    }
+    actual = Bootsnap::CompileCache::Native.fetch(cache_dir, nil, target, target, ContentsHandler, nil)
+    assert_equal("foo = 1234567", actual)
+
+    data = File.binread(Help.cache_path(cache_dir, target))
+    assert_equal([200], data[R[:mtime]].unpack("Q"))
+    assert_equal([13], data[R[:size]].unpack("L"))
+    assert_equal("foo = 1234567", data[CACHE_KEY_SIZE..])
+
+    calls = []
+    Bootsnap.instrumentation = ->(event, _path) { calls << event }
+    Bootsnap::CompileCache::Native.fetch(cache_dir, nil, target, target, ContentsHandler, nil)
+    assert_equal([:hit], calls)
+  ensure
+    Bootsnap.instrumentation = nil
+  end
+
   def test_unexistent_fetch
     assert_raises(Errno::ENOENT) do
       Bootsnap::CompileCache::Native.fetch(@tmp_dir, nil, "123", "123", Bootsnap::CompileCache::ISeq, nil)

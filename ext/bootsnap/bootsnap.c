@@ -142,7 +142,8 @@ static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_ke
 static void bs_cache_key_digest(struct bs_cache_key * key, const VALUE input_data);
 static VALUE bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq);
 static VALUE bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler);
-static int open_current_file(const char * path, struct bs_cache_key * key, const char ** errno_provenance);
+static int stat_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance);
+static int open_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance);
 static int fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance, bool direct_iseq);
 static uint64_t get_ruby_version_digest(void);
 
@@ -629,14 +630,49 @@ static int bs_open_noatime(const char *path, int flags) {
   return fd;
 }
 
+static int
+bs_fill_current_key(const struct stat * statbuf, struct bs_cache_key * key)
+{
+  // We're limited to file of 4GiB or less. Hopefully that's enough for everyone.
+  if (statbuf->st_size > (uint32_t)-1) {
+    errno = EFBIG;
+    return -1;
+  }
+
+  key->ruby_version_digest = current_ruby_version_digest;
+  key->size = (uint32_t)statbuf->st_size;
+  key->mtime = (uint64_t)statbuf->st_mtime;
+  key->digest = 0;
+  return 0;
+}
+
+/*
+ * Generate a cache key for the file we want to load/cache without opening it:
+ * on a cache hit its contents are never needed.
+ */
+static int
+stat_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance)
+{
+  if (stat(path, statbuf) < 0) {
+    *errno_provenance = "bs_fetch:stat_current_file:stat";
+    return -1;
+  }
+
+  if (bs_fill_current_key(statbuf, key) < 0) {
+    *errno_provenance = "bs_fetch:stat_current_file:file_too_big";
+    return -1;
+  }
+
+  return 0;
+}
+
 /*
  * Open the file we want to load/cache and generate a cache key for it if it
  * was loaded.
  */
 static int
-open_current_file(const char * path, struct bs_cache_key * key, const char ** errno_provenance)
+open_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance)
 {
-  struct stat statbuf;
   int fd;
 
   fd = bs_open_noatime(path, O_RDONLY);
@@ -648,7 +684,7 @@ open_current_file(const char * path, struct bs_cache_key * key, const char ** er
   setmode(fd, O_BINARY);
   #endif
 
-  if (fstat(fd, &statbuf) < 0) {
+  if (fstat(fd, statbuf) < 0) {
     *errno_provenance = "bs_fetch:open_current_file:fstat";
     int previous_errno = errno;
     close(fd);
@@ -656,19 +692,12 @@ open_current_file(const char * path, struct bs_cache_key * key, const char ** er
     return -1;
   }
 
-  key->ruby_version_digest = current_ruby_version_digest;
-
-  // We're limited to file of 4GiB or less. Hopefully that's enough for everyone.
-  if (statbuf.st_size > (uint32_t)-1) {
+  if (bs_fill_current_key(statbuf, key) < 0) {
     *errno_provenance = "bs_fetch:open_current_file:file_too_big";
     close(fd);
     errno = EFBIG;
     return -1;
   }
-
-  key->size = (uint32_t)statbuf.st_size;
-  key->mtime = (uint64_t)statbuf.st_mtime;
-  key->digest = 0;
 
   return fd;
 }
@@ -704,7 +733,7 @@ bs_test_euid_set(VALUE self, VALUE uid)
  * just as well modify the source directly.
  */
 static bool
-bs_trusted_owner_p(int cache_fd, int current_fd)
+bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
 {
 #ifdef _WIN32
   return true;
@@ -727,10 +756,7 @@ bs_trusted_owner_p(int cache_fd, int current_fd)
     }
   }
 
-  if (fstat(current_fd, &statbuf) < 0) {
-    return false;
-  }
-  return cache_owner == statbuf.st_uid;
+  return cache_owner == source_stat->st_uid;
 #endif
 }
 
@@ -765,7 +791,7 @@ bs_read_key(int fd, struct bs_cache_key * key)
  *   - ERROR_WITH_ERRNO (-1, errno is set)
  */
 static int
-open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, const char ** errno_provenance)
+open_cache_file(const char * path, struct bs_cache_key * key, const struct stat * source_stat, const char ** errno_provenance)
 {
   int fd, res;
 
@@ -783,7 +809,7 @@ open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, co
   setmode(fd, O_BINARY);
   #endif
 
-  if (!bs_trusted_owner_p(fd, current_fd)) {
+  if (!bs_trusted_owner_p(fd, source_stat)) {
     close(fd);
     return CACHE_UNTRUSTED;
   }
@@ -1106,6 +1132,22 @@ bs_read_contents(int fd, size_t size, const char ** errno_provenance)
 }
 
 /*
+ * Lazily open the source file and read it. The key is rebuilt from the fd so
+ * that if the file changed since it was stat'ed, the key we may write still
+ * describes the contents we read.
+ */
+static VALUE
+bs_read_current_contents(const char * path, int * current_fd, struct bs_cache_key * current_key, const char ** errno_provenance)
+{
+  if (*current_fd < 0) {
+    struct stat statbuf;
+    *current_fd = open_current_file(path, current_key, &statbuf, errno_provenance);
+    if (*current_fd < 0) return Qfalse;
+  }
+  return bs_read_contents(*current_fd, current_key->size, errno_provenance);
+}
+
+/*
  * This is the meat of the extension. bs_fetch is
  * Bootsnap::CompileCache::Native.fetch.
  *
@@ -1153,6 +1195,7 @@ static VALUE
 bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq)
 {
   struct bs_cache_key cached_key, current_key;
+  struct stat current_stat;
   int cache_fd = -1, current_fd = -1;
   int res, valid_cache = 0, exception_tag = 0;
   const char * errno_provenance = NULL;
@@ -1165,15 +1208,14 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
   VALUE exception; /* ruby exception object to raise instead of returning */
   VALUE exception_message; /* ruby exception string to use instead of errno_provenance */
 
-  /* Open the source file and generate a cache key for it */
-  current_fd = open_current_file(path, &current_key, &errno_provenance);
-  if (current_fd < 0) {
+  /* Generate a cache key for the source file */
+  if (stat_current_file(path, &current_key, &current_stat, &errno_provenance) < 0) {
     exception_message = path_v;
     goto fail_errno;
   }
 
   /* Open the cache key if it exists, and read its cache key in */
-  cache_fd = open_cache_file(cache_path, &cached_key, current_fd, &errno_provenance);
+  cache_fd = open_cache_file(cache_path, &cached_key, &current_stat, &errno_provenance);
   if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE || cache_fd == CACHE_UNTRUSTED) {
     /* This is ok: valid_cache remains false, we re-populate it. */
     VALUE event;
@@ -1205,7 +1247,7 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
       break;
     case stale:
       valid_cache = false;
-      if ((input_data = bs_read_contents(current_fd, current_key.size,
+      if ((input_data = bs_read_current_contents(path, &current_fd, &current_key,
                                      &errno_provenance)) == Qfalse) {
         exception_message = path_v;
         goto fail_errno;
@@ -1238,7 +1280,7 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
     else if (res == CACHE_UNCOMPILABLE) {
       /* If fetch_cached_data returned `Uncompilable` we fallback to `input_to_output`
         This happens if we have say, an unsafe YAML cache, but try to load it in safe mode */
-      if (input_data == Qfalse && (input_data = bs_read_contents(current_fd, current_key.size, &errno_provenance)) == Qfalse) {
+      if (input_data == Qfalse && (input_data = bs_read_current_contents(path, &current_fd, &current_key, &errno_provenance)) == Qfalse) {
         exception_message = path_v;
         goto fail_errno;
       }
@@ -1257,7 +1299,7 @@ bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args
   /* Cache is stale, invalid, or missing. Regenerate and write it out. */
 
   /* Read the contents of the source file into a buffer */
-  if (input_data == Qfalse && (input_data = bs_read_contents(current_fd, current_key.size, &errno_provenance)) == Qfalse) {
+  if (input_data == Qfalse && (input_data = bs_read_current_contents(path, &current_fd, &current_key, &errno_provenance)) == Qfalse) {
     exception_message = path_v;
     goto fail_errno;
   }
@@ -1347,6 +1389,7 @@ bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler)
   }
 
   struct bs_cache_key cached_key, current_key;
+  struct stat current_stat;
   int cache_fd = -1, current_fd = -1;
   int res, valid_cache = 0, exception_tag = 0;
   const char * errno_provenance = NULL;
@@ -1355,11 +1398,11 @@ bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler)
   VALUE storage_data; /* compiled data, e.g. msgpack / binary iseq */
 
   /* Open the source file and generate a cache key for it */
-  current_fd = open_current_file(path, &current_key, &errno_provenance);
+  current_fd = open_current_file(path, &current_key, &current_stat, &errno_provenance);
   if (current_fd < 0) goto fail;
 
   /* Open the cache key if it exists, and read its cache key in */
-  cache_fd = open_cache_file(cache_path, &cached_key, current_fd, &errno_provenance);
+  cache_fd = open_cache_file(cache_path, &cached_key, &current_stat, &errno_provenance);
   if (cache_fd == CACHE_MISS || cache_fd == CACHE_STALE || cache_fd == CACHE_UNTRUSTED) {
     /* This is ok: valid_cache remains false, we re-populate it. */
   } else if (cache_fd < 0) {

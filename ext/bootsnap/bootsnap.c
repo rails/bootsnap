@@ -34,6 +34,14 @@
 #define O_NOATIME 0
 #endif
 
+#ifdef _WIN32
+/* Ruby only maps rename to rb_w32_urename for its own sources. Unlike the C runtime's
+ * rename, it replaces an existing file. */
+#define bs_rename(from, to) rb_w32_urename(from, to)
+#else
+#define bs_rename(from, to) rename(from, to)
+#endif
+
 #ifndef HAVE_RUBY_XFREE_SIZED
 #define ruby_xfree_sized(ptr, size) ruby_xfree(ptr)
 #endif
@@ -1129,8 +1137,11 @@ atomic_write_cache_file(char *path, struct bs_cache_key *key, VALUE data, const 
 
   close(fd);
 
-  ret = rename(tmp_path, path);
+  ret = bs_rename(tmp_path, path);
   if (ret < 0) {
+    int previous_errno = errno;
+    unlink(tmp_path);
+    errno = previous_errno;
     *errno_provenance = "bs_fetch:atomic_write_cache_file:rename";
     return -1;
   }

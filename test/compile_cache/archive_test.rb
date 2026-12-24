@@ -222,6 +222,18 @@ class CompileCacheArchiveTest < Minitest::Test
     end
   end
 
+  def test_yaml_documents_loading_as_nil_are_read_from_the_archive
+    with_yaml_cache do
+      Archives.setup(development_mode: true, readonly: false)
+      path = Help.set_file(gem_file("foo-1.0", "config/empty.yml"), "", 100)
+
+      2.times { assert_nil YAMLCache.fetch(path, YAMLCache::SafeLoad, nil) }
+      assert_equal false, YAMLCache.fetch(path, YAMLCache::UnsafeLoad, nil)
+      assert_equal [[:miss, path], [:hit, path], [:hit, path], [:hit, path]], @events
+      assert_empty(Dir["#{YAMLCache.cache_dir}/**/*"].select { |file| File.file?(file) })
+    end
+  end
+
   def test_untrusted_archive_entries_are_ignored
     skip("Requires a source file owned by root") unless File.exist?("/etc/hosts") && File.stat("/etc/hosts").uid == 0
     skip("Files owned by root are always trusted") if Process.euid == 0

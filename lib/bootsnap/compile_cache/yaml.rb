@@ -16,6 +16,12 @@ module Bootsnap
 
       SAFE_FLAG = 1
       UNSAFE_FLAG = 0
+      # Psych.load_file returns nil for an empty document, but Psych.unsafe_load_file false.
+      EMPTY_FLAG = 2
+
+      # storage_to_output returns nil for entries that can't be used, so documents that
+      # load as nil are returned as NIL_DOCUMENT instead, and turned back into nil by fetch.
+      NIL_DOCUMENT = Object.new.freeze
 
       module UnsafeLoad
         extend self
@@ -26,6 +32,8 @@ module Bootsnap
         end
 
         def storage_to_output(data, kwargs)
+          return false if data.getbyte(0) == EMPTY_FLAG
+
           CompileCache::YAML.load(data, kwargs)
         ensure
           data.clear
@@ -45,13 +53,19 @@ module Bootsnap
           rescue Psych::DisallowedClass, Psych::BadAlias, Uncompilable
             return UNCOMPILABLE
           end
+          return EMPTY_FLAG.chr.b if obj.nil? && !::YAML.parse(contents, filename: path)
 
           CompileCache::YAML.dump(true, obj)
         end
 
         def storage_to_output(data, kwargs)
           # An entry compiled by unsafe_load_file is treated as stale, so it gets recompiled safely.
-          CompileCache::YAML.load(data, kwargs) if data.getbyte(0) == SAFE_FLAG
+          case data.getbyte(0)
+          when SAFE_FLAG
+            CompileCache::YAML.load(data, kwargs)
+          when EMPTY_FLAG
+            NIL_DOCUMENT
+          end
         ensure
           data.clear
         end
@@ -106,10 +120,12 @@ module Bootsnap
         def fetch(abspath, handler, kwargs)
           if Archives.enabled?
             output = Archives.fetch(abspath, cache_dir, nil, handler, kwargs, self, relocatable: true)
-            return output unless output.nil?
           end
-
-          CompileCache::Native.fetch(cache_dir, nil, abspath, Bootsnap.normalize_path(abspath), handler, kwargs)
+          if nil.equal?(output)
+            key = Bootsnap.normalize_path(abspath)
+            output = CompileCache::Native.fetch(cache_dir, nil, abspath, key, handler, kwargs)
+          end
+          output unless NIL_DOCUMENT.equal?(output)
         end
 
         # Entries are built by trying a safe load then an unsafe one, so they suit both.
@@ -234,7 +250,8 @@ module Bootsnap
 
         # Returning nil makes the native fetch discard the entry and recompile it.
         def load(data, kwargs)
-          Bootsnap::Serializer.load(data, 1, kwargs&.[](:freeze), kwargs&.[](:symbolize_names))
+          output = Bootsnap::Serializer.load(data, 1, kwargs&.[](:freeze), kwargs&.[](:symbolize_names))
+          nil.equal?(output) ? NIL_DOCUMENT : output
         rescue Bootsnap::Serializer::MalformedError
           nil
         end

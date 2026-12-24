@@ -37,6 +37,11 @@ module Bootsnap
         Bootsnap::CompileCache::Native.readonly = readonly
         Bootsnap::CompileCache::Native.revalidation = revalidation
       end
+
+      if supported? && iseq && ISeq.supported?
+        require_relative "compile_cache/archives"
+        Archives.setup(readonly: readonly)
+      end
     end
 
     def self.supported?

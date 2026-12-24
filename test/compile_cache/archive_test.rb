@@ -1,17 +1,34 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "bootsnap/bootsnap"
-require "bootsnap/compile_cache/archive"
+require "bootsnap/compile_cache/archives"
 
 class CompileCacheArchiveTest < Minitest::Test
+  include CompileCacheISeqHelper
   include TmpdirHelper
 
+  ISeq = Bootsnap::CompileCache::ISeq
   Archive = Bootsnap::CompileCache::Archive
+  Archives = Bootsnap::CompileCache::Archives
+  Native = Bootsnap::CompileCache::Native
+
+  def setup
+    super
+    @gem_home = File.join(@tmp_dir, "gem_home")
+    FileUtils.mkdir_p(@gem_home)
+    Gem.stubs(:path).returns([@gem_home])
+    @events = []
+    Bootsnap.instrumentation = ->(event, path) { @events << [event, path] }
+  end
 
   def teardown
     Archive.release_all
+    Bootsnap.instrumentation = nil
+    Native.readonly = false
+    FileUtils.rm_rf([ISeq.cache_dir, "#{ISeq.cache_dir}-archive"]) if @tmp_dir
     super
+    Gem.unstub(:path)
+    Archives.setup(readonly: false)
   end
 
   def test_write_and_read
@@ -29,7 +46,205 @@ class CompileCacheArchiveTest < Minitest::Test
     assert_equal({}, read_archive(path))
   end
 
+  def test_whole_gem_archive_is_built_on_miss_and_used_afterwards
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    spec = Help.set_file(gem_file("foo-1.0", "spec/foo_spec.rb"), "43.itself", 100)
+
+    assert_equal 42, load_and_eval(path)
+    assert_equal [[:miss, path], [:miss, spec]], @events.first(2).sort
+    assert_equal [:hit, path], @events.last
+    assert_equal %w[lib/foo.rb spec/foo_spec.rb], read_archive(gem_archive("foo-1.0")).keys.sort
+
+    @events.clear
+    assert_equal 43, load_and_eval(spec)
+    assert_equal [[:hit, spec]], @events
+    assert_empty per_file_entries
+  end
+
+  def test_archives_survive_eviction_gc_and_compaction
+    Archives.setup(readonly: false)
+    paths = Array.new(10) { |i| Help.set_file(gem_file("foo#{i}-1.0", "lib/foo.rb"), "#{i}.itself", 100) }
+    paths.each_with_index { |path, i| assert_equal i, load_and_eval(path) }
+
+    # Old archives are only referenced by the recently used list now.
+    Archives.setup(readonly: false)
+    GC.start
+    # Ruby 3.1 has this method with different keywords.
+    GC.verify_compaction_references(expand_heap: true, toward: :empty) if RUBY_VERSION >= "3.2"
+
+    @events.clear
+    paths.each_with_index { |path, i| assert_equal i, load_and_eval(path) }
+    Archives.release
+    paths.each_with_index { |path, i| assert_equal i, load_and_eval(path) }
+    assert_equal(paths.map { |path| [:hit, path] } * 2, @events)
+  end
+
+  def test_archive_is_built_once_per_process
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    load_and_eval(path)
+
+    Help.set_file(path, "43.itself", 200)
+    Native.expects(:compile_entry).never
+    assert_equal 43, load_and_eval(path)
+    assert_equal 1, per_file_entries.size
+    Native.unstub(:compile_entry)
+
+    Archives.setup(readonly: false)
+    assert_equal 43, load_and_eval(path)
+    @events.clear
+    Archives.setup(readonly: false)
+    assert_equal 43, load_and_eval(path)
+    assert_equal [[:hit, path]], @events
+  end
+
+  def test_archive_is_not_rewritten_without_changes
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    load_and_eval(path)
+    archive = gem_archive("foo-1.0")
+    inode = File.stat(archive).ino
+
+    Archives.setup(readonly: false)
+    refute ISeq.build_archive(iseq_archive_for(path), ISeq::DEFAULT)
+    assert_equal inode, File.stat(archive).ino
+  end
+
+  def test_uncompilable_files_do_not_rebuild_the_archive
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/broken.rb"), "def (", 100)
+    fetch = -> { Archives.fetch(path, ISeq.cache_dir, nil, ISeq::DEFAULT, path, ISeq, relocatable: ISeq::LOCATION_INDEPENDENT_ISEQ) }
+
+    assert_nil fetch.call
+    assert_equal ["lib/broken.rb"], read_archive(gem_archive("foo-1.0")).keys
+
+    Archives.setup(readonly: false)
+    ISeq.expects(:build_archive).never
+    assert_nil fetch.call
+  end
+
+  def test_stale_entries_are_revalidated_from_the_archive
+    Native.revalidation = true
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    load_and_eval(path)
+
+    FileUtils.touch(path, mtime: 200)
+    Archives.setup(readonly: false)
+    @events.clear
+    Native.expects(:fetch_iseq).never
+    Native.expects(:compile_entry).never
+    assert_equal 42, load_and_eval(path)
+    assert_equal [[:revalidated, path]], @events
+
+    assert_equal 200, read_archive(gem_archive("foo-1.0")).fetch("lib/foo.rb").unpack1("Q", offset: 8)
+    Archives.setup(readonly: false)
+    @events.clear
+    assert_equal 42, load_and_eval(path)
+    assert_equal [[:hit, path]], @events
+  ensure
+    Native.revalidation = false
+  end
+
+  def test_changed_sources_are_not_revalidated
+    Native.revalidation = true
+    Archives.setup(readonly: false)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    load_and_eval(path)
+
+    Help.set_file(path, "43.itself", 200)
+    assert_equal 43, load_and_eval(path)
+  ensure
+    Native.revalidation = false
+  end
+
+  def test_archives_evicted_during_a_require_are_reopened
+    Archives.setup(readonly: false)
+    paths = Array.new(12) { |i| Help.set_file(gem_file("gem#{i}-1.0", "lib/gem#{i}.rb"), "#{i}.itself", 100) }
+    paths.each { |path| load_and_eval(path) }
+
+    $archive_test = [self, paths]
+    Help.set_file("loader.rb", <<~RUBY)
+      test, paths = $archive_test
+      Bootsnap::CompileCache::Native.expects(:fetch_iseq).never
+      2.times { paths.each { |path| test.send(:load_and_eval, path) } }
+    RUBY
+    load(File.expand_path("loader.rb"))
+  ensure
+    $archive_test = nil
+  end
+
+  def test_readonly_does_not_write_archives
+    Native.readonly = true
+    Archives.setup(readonly: true)
+    path = Help.set_file(gem_file("foo-1.0", "lib/foo.rb"), "42.itself", 100)
+    load_and_eval(path)
+    refute File.exist?(gem_archive("foo-1.0"))
+  end
+
+  def test_gem_archive_names_depend_on_location
+    refute_equal Archives.name(File.join(@gem_home, "gems", "foo-1.0"), ISeq::LOCATION_INDEPENDENT_ISEQ),
+                 Archives.name(File.join(@tmp_dir, "other", "gems", "foo-1.0"), ISeq::LOCATION_INDEPENDENT_ISEQ)
+  end
+
+  def test_untrusted_archive_entries_are_ignored
+    skip("Requires a source file owned by root") unless File.exist?("/etc/hosts") && File.stat("/etc/hosts").uid == 0
+    skip("Files owned by root are always trusted") if Process.euid == 0
+
+    Archives.setup(readonly: false)
+    owned = Help.set_file(gem_file("foo-1.0", "lib/owned.rb"), "1.itself", 100)
+    root_owned = gem_file("foo-1.0", "lib/hosts.rb")
+    File.symlink("/etc/hosts", root_owned)
+    cache_dir = File.join(@tmp_dir, "test-cache")
+    builder = Object.new
+    def builder.build_archive(archive, handler)
+      archive.build(Archives.files(archive, "**/*.rb"), handler)
+    end
+    fetch = ->(path) { Archives.fetch(path, cache_dir, nil, TestHandler, nil, builder, relocatable: true) }
+
+    [owned, root_owned].each { |path| assert_equal "NEATO #{path.upcase}", fetch.call(path) }
+    root = File.join(@gem_home, "gems", "foo-1.0")
+    archive = "#{cache_dir}-archive/#{Archives.name(root, true)}"
+    assert_equal %w[lib/hosts.rb lib/owned.rb], read_archive(archive).keys.sort
+
+    # The archive now looks written by another user, who doesn't own lib/hosts.rb.
+    Native._test_euid = Process.euid + 1
+    Bootsnap.instance_variable_set(:@untrusted_cache_warned, false)
+    Archives.setup(readonly: false)
+    @events.clear
+    _, err = capture_io do
+      assert_equal "NEATO #{owned.upcase}", fetch.call(owned)
+      assert_nil fetch.call(root_owned)
+    end
+    assert_equal [[:hit, owned], [:untrusted, root_owned], [:miss, root_owned], [:untrusted, root_owned]], @events
+    assert_includes err, "[bootsnap] Ignoring cache entry #{archive}"
+    archive = Archive.new(archive, root, false)
+    assert_nil archive.send(:fresh_entry, root_owned)
+    refute_nil archive.send(:fresh_entry, owned)
+  ensure
+    Native._test_euid = nil if Native.respond_to?(:_test_euid=)
+    Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
+  end
+
   private
+
+  def gem_file(gem, rel)
+    File.join(@gem_home, "gems", gem, rel)
+  end
+
+  def gem_archive(gem)
+    root = File.join(@gem_home, "gems", gem)
+    "#{ISeq.cache_dir}-archive/#{Archives.name(root, ISeq::LOCATION_INDEPENDENT_ISEQ)}"
+  end
+
+  def iseq_archive_for(path)
+    Archives.archive_for(path, ISeq.cache_dir, nil, relocatable: ISeq::LOCATION_INDEPENDENT_ISEQ)
+  end
+
+  def per_file_entries
+    Dir[File.join(ISeq.cache_dir, "**", "*")].select { |file| File.file?(file) }
+  end
 
   def read_archive(path)
     Archive.new(path, "/", false).send(:entries)
@@ -41,5 +256,9 @@ class CompileCacheArchiveTest < Minitest::Test
 
   def fake_entry(data)
     [0, 0, 0, 0, data.bytesize].pack("QQQLL") + data
+  end
+
+  def load_and_eval(path)
+    (ISeq.fetch(path) || RubyVM::InstructionSequence.compile_file(path)).eval
   end
 end

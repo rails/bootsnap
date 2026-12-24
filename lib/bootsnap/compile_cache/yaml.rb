@@ -72,11 +72,8 @@ module Bootsnap
           )
           unpacker.feed(data)
           safe_loaded = unpacker.unpack
-          if safe_loaded
-            unpacker.unpack
-          else
-            UNCOMPILABLE
-          end
+          # An entry compiled by unsafe_load_file is treated as stale, so it gets recompiled safely.
+          unpacker.unpack if safe_loaded
         end
 
         def input_to_output(data, path, kwargs)

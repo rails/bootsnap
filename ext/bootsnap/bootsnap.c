@@ -24,10 +24,6 @@
 #include <limits.h>
 #include <stdlib.h>
 
-#ifndef RBIMPL_ATTR_NORETURN
-#define RBIMPL_ATTR_NORETURN()
-#endif
-
 #ifdef __APPLE__
   // The symbol is present, however not in the headers
   // See: https://github.com/rails/bootsnap/issues/470
@@ -50,10 +46,6 @@
 #define KEY_SIZE 32
 
 #define MAX_CREATE_TEMPFILE_ATTEMPT 3
-
-#ifndef RB_UNLIKELY
-#define RB_UNLIKELY(x) (x)
-#endif
 
 /*
  * An instance of this key is written as the first `KEY_SIZE` bytes of each cache file.

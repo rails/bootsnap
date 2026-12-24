@@ -7,17 +7,6 @@ require "fileutils"
 
 module Bootsnap
   class CLI
-    unless Regexp.method_defined?(:match?)
-      module RegexpMatchBackport
-        refine Regexp do
-          def match?(string)
-            !!match(string)
-          end
-        end
-      end
-      using RegexpMatchBackport
-    end
-
     attr_reader :cache_dir, :argv
 
     attr_accessor :compile_gemfile, :exclude, :verbose, :iseq, :yaml, :jobs, :app_root

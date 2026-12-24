@@ -42,17 +42,6 @@ module Bootsnap
             end
           end
 
-          has_ruby_bug_18250 = RUBY_VERSION.start_with?("3.0.") && begin # https://bugs.ruby-lang.org/issues/18250
-            if defined? RubyVM::InstructionSequence
-              RubyVM::InstructionSequence.compile(<<~RUBY).to_binary
-                def foo(*); ->{ super }; end; def foo(**); ->{ super }; end
-              RUBY
-            end
-            false
-          rescue TypeError
-            true
-          end
-
           has_ruby_bug_22023 = case RUBY_VERSION
           when /^3\.3\./
             true
@@ -85,14 +74,7 @@ module Bootsnap
             RubyVM::InstructionSequence.singleton_class.prepend(PatchRubyBug22023)
           end
 
-          if has_ruby_bug_18250
-            def input_to_storage(_, path)
-              iseq = RubyVM::InstructionSequence.compile_file(path, @compile_options)
-              iseq.to_binary
-            rescue TypeError, SyntaxError # Ruby [Bug #18250] & [Bug #22023]
-              UNCOMPILABLE
-            end
-          elsif LOCATION_INDEPENDENT_ISEQ
+          if LOCATION_INDEPENDENT_ISEQ
             # Cached iseqs get their realpath when loaded, and resolving it costs a syscall,
             # so a trailing byte records whether the source was reached through a symlink.
             def input_to_storage(_, path)
@@ -218,14 +200,8 @@ module Bootsnap
           )
         end
 
-        if RUBY_VERSION < "3.1."
-          def self.coverage_on?
-            defined?(Coverage.running?) && Coverage.running?
-          end
-        else
-          def self.coverage_on?
-            defined?(Coverage.state) && Coverage.state != :idle
-          end
+        def self.coverage_on?
+          defined?(Coverage.state) && Coverage.state != :idle
         end
 
         module InstructionSequenceMixin

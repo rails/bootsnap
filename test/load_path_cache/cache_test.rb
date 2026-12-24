@@ -143,10 +143,6 @@ module Bootsnap
       end
 
       unless /mswin|mingw|cygwin/.match?(RbConfig::CONFIG["host_os"])
-        # https://github.com/ruby/ruby/pull/4061
-        # https://bugs.ruby-lang.org/issues/17517
-        OS_ASCII_PATH_ENCODING = RUBY_VERSION >= "3.1" ? Encoding::UTF_8 : Encoding::US_ASCII
-
         def test_path_encoding
           unless Encoding.default_external == Encoding::UTF_8
             # Encoding.default_external != Encoding::UTF_8 is likely a misconfiguration or a barebone system.
@@ -162,9 +158,9 @@ module Bootsnap
           assert_equal("#{@dir1}/a.rb", path)
           require path
           internal_path = $LOADED_FEATURES.last
-          assert_equal(OS_ASCII_PATH_ENCODING, internal_path.encoding)
+          assert_equal(Encoding::UTF_8, internal_path.encoding)
           # TruffleRuby object is a copy and the encoding resets to utf-8.
-          assert_equal(OS_ASCII_PATH_ENCODING, path.encoding) unless truffleruby?
+          assert_equal(Encoding::UTF_8, path.encoding) unless truffleruby?
           File.write(path, "")
 
           if truffleruby?

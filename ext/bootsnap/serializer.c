@@ -524,16 +524,10 @@ unpacker_read_be(bs_unpacker_t *uk, int bytes)
 static inline VALUE
 bs_build_string(const char *ptr, size_t len, int enc_index, bool frozen)
 {
-#ifdef HAVE_RB_ENC_INTERNED_STR
   if (frozen) {
     return rb_enc_interned_str(ptr, len, rb_enc_from_index(enc_index));
   }
-#endif
-  VALUE str = rb_enc_str_new(ptr, len, rb_enc_from_index(enc_index));
-  if (frozen) {
-    str = rb_str_freeze(str);
-  }
-  return str;
+  return rb_enc_str_new(ptr, len, rb_enc_from_index(enc_index));
 }
 
 static VALUE unpacker_read_value(bs_unpacker_t *uk);
@@ -591,7 +585,6 @@ unpacker_read_hash(bs_unpacker_t *uk, size_t len)
   VALUE hash = rb_hash_new();
 #endif
 
-#ifdef HAVE_RB_HASH_BULK_INSERT
   if (len) {
     size_t count = len * 2;
     VALUE buffer;
@@ -603,12 +596,6 @@ unpacker_read_hash(bs_unpacker_t *uk, size_t len)
     rb_hash_bulk_insert(count, pairs, hash);
     ALLOCV_END(buffer);
   }
-#else
-  for (size_t i = 0; i < len; i++) {
-    VALUE key = unpacker_read_hash_key(uk);
-    rb_hash_aset(hash, key, unpacker_read_value(uk));
-  }
-#endif
 
   if (uk->freeze) rb_obj_freeze(hash);
   return hash;

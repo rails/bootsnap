@@ -19,7 +19,7 @@ module Bootsnap
     end
 
     def test_boot_with_coverage_suspended
-      skip("Ruby 3.1+ only") if RUBY_VERSION < "3.1" || RUBY_ENGINE == "truffleruby"
+      skip("Unsupported on TruffleRuby") if RUBY_ENGINE == "truffleruby"
       assert_boot("success", coverage: "suspended")
     end
 

@@ -8,9 +8,7 @@ if %w[ruby truffleruby].include?(RUBY_ENGINE)
   have_struct_member "struct dirent", "d_type", "dirent.h"
   have_func "rb_iseq_load_from_binary", "ruby.h"
   have_func "ruby_xfree_sized", "ruby.h"
-  have_func "rb_enc_interned_str", "ruby/encoding.h"
   have_func "rb_hash_new_capa", "ruby.h"
-  have_func "rb_hash_bulk_insert", "ruby.h"
   have_type "rb_len_t", "ruby.h"
 
   unless RUBY_PLATFORM.match?(/mswin|mingw|cygwin/)

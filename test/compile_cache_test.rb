@@ -280,6 +280,19 @@ class CompileCacheTest < Minitest::Test
     assert_equal [[:stale, "a.rb"]], calls
   end
 
+  def test_stale_entry_is_replaced
+    load(Help.set_file("a.rb", "a = a = 3", 100))
+    file_path = Help.set_file("a.rb", "a = a = 4", 101)
+    load(file_path)
+
+    calls = []
+    Bootsnap.instrumentation = ->(event, path) { calls << [event, path] }
+    load(file_path)
+
+    assert_equal [[:hit, "a.rb"]], calls
+    assert_empty Dir.glob("**/*.tmp.*", base: @tmp_dir)
+  end
+
   def test_untrusted_cache_entry_is_ignored_and_warns_once
     pretend_to_be_another_user
     source = "/etc/hosts"

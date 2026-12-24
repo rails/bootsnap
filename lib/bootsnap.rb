@@ -212,6 +212,22 @@ module Bootsnap
       end
     end
 
+    # Like FileUtils.mkdir_p, without loading fileutils.
+    def mkdir_p(path)
+      stack = []
+      until File.directory?(path)
+        stack.push path
+        path = File.dirname(path)
+      end
+      stack.reverse_each do |dir|
+        Dir.mkdir(dir)
+      rescue SystemCallError
+        # Check for broken symlinks. Calling File.realpath will raise Errno::ENOENT if that is the case
+        File.realpath(dir) if File.symlink?(dir)
+        raise unless File.directory?(dir)
+      end
+    end
+
     # This is a semi-accurate ruby implementation of the native `rb_get_path(VALUE)` function.
     # The native version is very intricate and may behave differently on windows etc.
     # But we only use it for non-MRI platform.

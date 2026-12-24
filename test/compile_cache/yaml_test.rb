@@ -133,6 +133,29 @@ class CompileCacheYAMLTest < Minitest::Test
     end
   end
 
+  def test_load_empty_file
+    Help.set_file("a.yml", "", 100)
+
+    assert_nil(FakeYaml.load_file("a.yml"))
+    assert_nil(FakeYaml.load_file("a.yml"))
+    assert_equal(false, FakeYaml.unsafe_load_file("a.yml"))
+    assert_nil(FakeYaml.load_file("a.yml"))
+  end
+
+  def test_documents_loading_as_nil_are_cached
+    ["", "# comment\n", "--- ~\n"].each_with_index do |contents, index|
+      path = Help.set_file("nil#{index}.yml", contents, 100)
+      assert_nil(FakeYaml.load_file(path))
+
+      events = []
+      Bootsnap.instrumentation = ->(event, _path) { events << event }
+      assert_nil(FakeYaml.load_file(path))
+      assert_equal([:hit], events, contents.inspect)
+    ensure
+      Bootsnap.instrumentation = nil
+    end
+  end
+
   def test_load_psych_4_with_unsafe_class
     Help.set_file("a.yml", "---\nfoo: !ruby/regexp /bar/\n", 100)
 

@@ -96,7 +96,7 @@ module Bootsnap
         # Change contents atomically so other processes can't get invalid
         # caches if they read at an inopportune time.
         tmp = "#{@store_path}.#{Process.pid}.#{(rand * 100_000).to_i}.tmp"
-        mkdir_p(File.dirname(tmp))
+        Bootsnap.mkdir_p(File.dirname(tmp))
         exclusive_write = File::Constants::CREAT | File::Constants::EXCL | File::Constants::WRONLY
         # `encoding:` looks redundant wrt `binwrite`, but necessary on windows
         # because binary is part of mode.
@@ -111,21 +111,6 @@ module Bootsnap
 
       def default_data
         {VERSION_KEY => CURRENT_VERSION}
-      end
-
-      def mkdir_p(path)
-        stack = []
-        until File.directory?(path)
-          stack.push path
-          path = File.dirname(path)
-        end
-        stack.reverse_each do |dir|
-          Dir.mkdir(dir)
-        rescue SystemCallError
-          # Check for broken symlinks. Calling File.realpath will raise Errno::ENOENT if that is the case
-          File.realpath(dir) if File.symlink?(dir)
-          raise unless File.directory?(dir)
-        end
       end
     end
   end

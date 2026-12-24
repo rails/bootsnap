@@ -404,6 +404,8 @@ bs_revalidation_set(VALUE self, VALUE enabled)
   return enabled;
 }
 
+static const uint64_t fnv1a_64_offset_basis = 0xcbf29ce484222325ULL;
+
 static uint64_t
 fnv1a_64_iter(uint64_t h, const unsigned char *s, size_t len)
 {
@@ -427,8 +429,7 @@ fnv1a_64_iter_str(uint64_t h, const VALUE str)
 static uint64_t
 fnv1a_64_str(const VALUE str)
 {
-  uint64_t h = (uint64_t)0xcbf29ce484222325ULL;
-  return fnv1a_64_iter_str(h, str);
+  return fnv1a_64_iter_str(fnv1a_64_offset_basis, str);
 }
 
 /*
@@ -737,17 +738,10 @@ bs_test_euid_set(VALUE self, VALUE uid)
  * trust entries written by ourselves, root, or the owner of the source file, who could
  * just as well modify the source directly.
  */
+#ifndef _WIN32
 static bool
-bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
+bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat * source_stat)
 {
-#ifdef _WIN32
-  return true;
-#else
-  struct stat statbuf;
-  if (fstat(cache_fd, &statbuf) < 0) {
-    return false;
-  }
-  uid_t cache_owner = statbuf.st_uid;
   if (cache_owner == current_euid || cache_owner == 0) {
     return true;
   }
@@ -762,6 +756,20 @@ bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
   }
 
   return cache_owner == source_stat->st_uid;
+}
+#endif
+
+static bool
+bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
+{
+#ifdef _WIN32
+  return true;
+#else
+  struct stat statbuf;
+  if (fstat(cache_fd, &statbuf) < 0) {
+    return false;
+  }
+  return bs_trusted_cache_owner_p(statbuf.st_uid, source_stat);
 #endif
 }
 

@@ -25,6 +25,10 @@
 #include <string.h>
 #include <limits.h>
 
+#ifndef HAVE_RB_HASH_NEW_CAPA
+#define rb_hash_new_capa(capa) rb_hash_new()
+#endif
+
 /* rb_len_t was introduced in Ruby 4.1. */
 #ifndef HAVE_TYPE_RB_LEN_T
 typedef long rb_len_t;
@@ -579,11 +583,7 @@ static VALUE
 unpacker_read_hash(bs_unpacker_t *uk, size_t len)
 {
   unpacker_need(uk, len * 2);
-#ifdef HAVE_RB_HASH_NEW_CAPA
   VALUE hash = rb_hash_new_capa(len);
-#else
-  VALUE hash = rb_hash_new();
-#endif
 
   if (len) {
     size_t count = len * 2;

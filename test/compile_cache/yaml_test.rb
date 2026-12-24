@@ -293,6 +293,20 @@ class CompileCacheYAMLTest < Minitest::Test
     Bootsnap::CompileCache::Native.revalidation = false
   end
 
+  def test_non_main_ractor_falls_back_to_psych
+    skip("Ractor unavailable") unless defined?(Ractor)
+
+    Help.set_file("a.yml", "foo: bar\n", 100)
+    path = File.realpath("a.yml").freeze
+    experimental = Warning[:experimental]
+    Warning[:experimental] = false
+    ractor = Ractor.new(path) { |p| FakeYaml.load_file(p) }
+    error = assert_raises(Ractor::RemoteError) { ractor.respond_to?(:value) ? ractor.value : ractor.take }
+    assert_instance_of FakeYaml::Fallback, error.cause
+  ensure
+    Warning[:experimental] = experimental unless experimental.nil?
+  end
+
   def test_precompile_with_unsupported_psych
     Bootsnap::CompileCache::YAML.stub(:supported?, false) do
       refute Bootsnap::CompileCache::YAML.precompile("a.yml")

@@ -738,17 +738,10 @@ bs_test_euid_set(VALUE self, VALUE uid)
  * trust entries written by ourselves, root, or the owner of the source file, who could
  * just as well modify the source directly.
  */
+#ifndef _WIN32
 static bool
-bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
+bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat * source_stat)
 {
-#ifdef _WIN32
-  return true;
-#else
-  struct stat statbuf;
-  if (fstat(cache_fd, &statbuf) < 0) {
-    return false;
-  }
-  uid_t cache_owner = statbuf.st_uid;
   if (cache_owner == current_euid || cache_owner == 0) {
     return true;
   }
@@ -763,6 +756,20 @@ bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
   }
 
   return cache_owner == source_stat->st_uid;
+}
+#endif
+
+static bool
+bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
+{
+#ifdef _WIN32
+  return true;
+#else
+  struct stat statbuf;
+  if (fstat(cache_fd, &statbuf) < 0) {
+    return false;
+  }
+  return bs_trusted_cache_owner_p(statbuf.st_uid, source_stat);
 #endif
 }
 

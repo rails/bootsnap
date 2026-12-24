@@ -1,5 +1,24 @@
 # Unreleased
 
+# 2.0.0.beta1
+
+* Require Ruby 3.1 or newer.
+* Bootsnap no longer depends on `msgpack` nor `zlib`. The YAML cache now uses a builtin serializer, which preserves
+  `Time` offsets and string encodings. It is only used when `Encoding.default_internal` is `nil` or UTF-8.
+* Store the compile cache in archives, one per gem, one for the standard library and, outside of development mode,
+  one for the application. This drastically reduces the number of files opened during boot, as well as the cache
+  size on disk. When an entry is missing or stale, its whole archive is rebuilt, once per process.
+* `bootsnap precompile` now writes archives, and accepts `--clean` to delete the archives it didn't precompile,
+  like those of gems that were updated or removed from the bundle.
+* Validate cache entries using `stat()` rather than opening source files, which is much faster on macOS.
+* Fix stale cache entries never being replaced on Windows, causing files to be recompiled on every load.
+* Fix `require` raising `NoMethodError` on Ruby 4.0 if a Ractor was created before bootsnap was set up.
+* Fix `YAML.load_file` raising `Ractor::IsolationError` outside the main Ractor. It now falls back to Psych.
+* Fix `YAML.load_file` ignoring cache entries created by `YAML.unsafe_load_file`.
+* Fix the loaded features index wrongly matching load path entries that are a string prefix of another
+  (e.g. `/x/lib_ext/foo.rb` recorded as `ext/foo.rb` under `/x/lib`).
+* Fix the realpath of files loaded through a symlink when using relocatable caches on Ruby 4.1+.
+
 # 1.27.1
 
 * Ignore cache entries not owned by the current user, root, or the source file owner, as anyone able to write

@@ -217,7 +217,7 @@ module Bootsnap
 
         def strict_load(payload, filename: nil)
           ast = ::YAML.parse(payload, filename: filename)
-          return ast unless ast
+          return unless ast
 
           loader = ::Psych::ClassLoader::Restricted.new(["Symbol"], [])
           scanner = ::Psych::ScalarScanner.new(loader)

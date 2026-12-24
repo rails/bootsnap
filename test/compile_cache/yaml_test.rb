@@ -133,6 +133,15 @@ class CompileCacheYAMLTest < Minitest::Test
     end
   end
 
+  def test_load_empty_file
+    Help.set_file("a.yml", "", 100)
+
+    assert_nil(FakeYaml.load_file("a.yml"))
+    assert_nil(FakeYaml.load_file("a.yml"))
+    assert_equal(false, FakeYaml.unsafe_load_file("a.yml"))
+    assert_nil(FakeYaml.load_file("a.yml"))
+  end
+
   def test_load_psych_4_with_unsafe_class
     Help.set_file("a.yml", "---\nfoo: !ruby/regexp /bar/\n", 100)
 

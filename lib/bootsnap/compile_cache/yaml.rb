@@ -86,6 +86,7 @@ module Bootsnap
 
       module Patch
         def load_file(path, *args)
+          return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
 
           return super if args.size > 1
@@ -101,6 +102,7 @@ module Bootsnap
         ruby2_keywords :load_file if respond_to?(:ruby2_keywords, true)
 
         def unsafe_load_file(path, *args)
+          return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
 
           return super if args.size > 1
@@ -163,6 +165,22 @@ module Bootsnap
             obj = UnsafeLoad.input_to_storage(contents, path)
           end
           obj
+        end
+
+        # The cache relies on state and native methods only the main Ractor can use,
+        # so other Ractors go straight to Psych.
+        if defined?(Ractor.main?)
+          def main_ractor?
+            Ractor.main?
+          end
+        elsif defined?(Ractor)
+          def main_ractor?
+            Ractor.current == Ractor.main
+          end
+        else
+          def main_ractor?
+            true
+          end
         end
 
         # Psych coerce strings to `Encoding.default_internal` but Message Pack only support

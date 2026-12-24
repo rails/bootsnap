@@ -126,7 +126,7 @@ module Bootsnap
 
       private
 
-      STRIP_EXTENSION = /\.[^.]*?$/.freeze
+      STRIP_EXTENSION = /\.[^.]*?$/
       private_constant(:STRIP_EXTENSION)
 
       # Might Ruby automatically search for this extension if

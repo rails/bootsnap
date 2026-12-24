@@ -8,7 +8,7 @@ AllCops:
     - 'test/fixtures/app/**/*'
     - lib/bootsnap/compile_cache/ruby_bug_22023_canary.rb
 
-  TargetRubyVersion: 2.7
+  TargetRubyVersion: 3.1
   NewCops: enable
   SuggestExtensions: false
 

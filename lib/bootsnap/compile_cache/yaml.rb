@@ -75,7 +75,7 @@ module Bootsnap
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
         end
 
-        ruby2_keywords :load_file if respond_to?(:ruby2_keywords, true)
+        ruby2_keywords :load_file
 
         def unsafe_load_file(path, *args)
           return super unless CompileCache::YAML.main_ractor?
@@ -91,7 +91,7 @@ module Bootsnap
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
         end
 
-        ruby2_keywords :unsafe_load_file if respond_to?(:ruby2_keywords, true)
+        ruby2_keywords :unsafe_load_file
       end
 
       class << self

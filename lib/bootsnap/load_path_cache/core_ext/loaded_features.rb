@@ -8,11 +8,11 @@ class << $LOADED_FEATURES
   end
 
   alias_method(:reject_without_bootsnap!, :reject!)
-  def reject!(&block)
+  def reject!(&)
     backup = dup
 
     # FIXME: if no block is passed we'd need to return a decorated iterator
-    reject_without_bootsnap!(&block)
+    reject_without_bootsnap!(&)
 
     Bootsnap::LoadPathCache.loaded_features_index.purge_multi(backup - self)
   end

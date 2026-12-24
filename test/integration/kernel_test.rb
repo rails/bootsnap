@@ -11,24 +11,10 @@ module Bootsnap
       skip("https://github.com/oracle/truffleruby/issues/3138") if truffleruby?
 
       setup_symlinked_files
-      if RUBY_VERSION >= "3.1"
-        # Fixed in https://github.com/ruby/ruby/commit/79a4484a072e9769b603e7b4fbdb15b1d7eccb15 (Ruby 3.1)
-        assert_both_pass(<<~RUBY)
-          require "symlink/test"
-          require "real/test"
-        RUBY
-      else
-        assert_both_pass(<<~RUBY)
-          require "symlink/test"
-          begin
-            require "real/test"
-          rescue RuntimeError
-            exit 0
-          else
-            exit 1
-          end
-        RUBY
-      end
+      assert_both_pass(<<~RUBY)
+        require "symlink/test"
+        require "real/test"
+      RUBY
     end
 
     def test_require_symlinked_file_twice_aliased
@@ -46,24 +32,10 @@ module Bootsnap
       skip("https://github.com/oracle/truffleruby/issues/3138") if truffleruby?
 
       setup_symlinked_files
-      if RUBY_VERSION >= "3.1"
-        # Fixed in https://github.com/ruby/ruby/commit/79a4484a072e9769b603e7b4fbdb15b1d7eccb15 (Ruby 3.1)
-        assert_both_pass(<<~RUBY)
-          require_relative "symlink/test"
-          require_relative "real/test"
-        RUBY
-      else
-        assert_both_pass(<<~RUBY)
-          require_relative "symlink/test"
-          begin
-            require_relative "real/test"
-          rescue RuntimeError
-            exit 0
-          else
-            exit 1
-          end
-        RUBY
-      end
+      assert_both_pass(<<~RUBY)
+        require_relative "symlink/test"
+        require_relative "real/test"
+      RUBY
     end
 
     def test_require_and_then_require_relative_symlinked_file
@@ -90,24 +62,10 @@ module Bootsnap
       skip("https://github.com/oracle/truffleruby/issues/3138") if truffleruby?
 
       setup_symlinked_files
-      if RUBY_VERSION >= "3.1"
-        # Fixed in https://github.com/ruby/ruby/commit/79a4484a072e9769b603e7b4fbdb15b1d7eccb15 (Ruby 3.1)
-        assert_both_pass(<<~RUBY)
-          require "symlink/dir/deep"
-          require "real/dir/deep"
-        RUBY
-      else
-        assert_both_pass(<<~RUBY)
-          require "symlink/dir/deep"
-          begin
-            require "real/dir/deep"
-          rescue RuntimeError
-            exit 0
-          else
-            exit 1
-          end
-        RUBY
-      end
+      assert_both_pass(<<~RUBY)
+        require "symlink/dir/deep"
+        require "real/dir/deep"
+      RUBY
     end
 
     def test_require_deep_symlinked_file_twice_aliased
@@ -125,24 +83,10 @@ module Bootsnap
       skip("https://github.com/oracle/truffleruby/issues/3138") if truffleruby?
 
       setup_symlinked_files
-      if RUBY_VERSION >= "3.1"
-        # Fixed in https://github.com/ruby/ruby/commit/79a4484a072e9769b603e7b4fbdb15b1d7eccb15 (Ruby 3.1)
-        assert_both_pass(<<~RUBY)
-          require_relative "symlink/dir/deep"
-          require_relative "real/dir/deep"
-        RUBY
-      else
-        assert_both_pass(<<~RUBY)
-          require_relative "symlink/dir/deep"
-          begin
-            require_relative "real/dir/deep"
-          rescue RuntimeError
-            exit 0
-          else
-            exit 1
-          end
-        RUBY
-      end
+      assert_both_pass(<<~RUBY)
+        require_relative "symlink/dir/deep"
+        require_relative "real/dir/deep"
+      RUBY
     end
 
     def test_require_and_then_require_relative_deep_symlinked_file

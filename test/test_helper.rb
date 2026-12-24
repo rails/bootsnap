@@ -2,9 +2,7 @@
 
 $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
 
-if Warning.respond_to?(:[]=)
-  Warning[:deprecated] = true
-end
+Warning[:deprecated] = true
 
 require "bundler/setup"
 require "bootsnap"
@@ -20,7 +18,7 @@ cache_dir = File.expand_path("../tmp/bootsnap/compile-cache", __dir__)
 Bootsnap::CompileCache.setup(cache_dir: cache_dir, iseq: true, yaml: false)
 
 if GC.respond_to?(:verify_compaction_references)
-  # This method was added in Ruby 3.0.0. Calling it this way asks the GC to
+  # Calling it this way asks the GC to
   # move objects around, helping to find object movement bugs.
   begin
     GC.verify_compaction_references(expand_heap: true, toward: :empty)

@@ -117,6 +117,23 @@ module Bootsnap
       end
     end
 
+    def test_precompile_clean_deletes_archives_it_did_not_precompile
+      skip_unless_iseq
+      Help.set_file("app/m.rb", ":m.itself", 100)
+      stale = Help.set_file("#{@cache_dir}-iseq-archive/gone-1.0-1.bar", "", 100)
+      yaml_archive = Help.set_file("#{@cache_dir}-yaml-archive/gone-1.0-1.bar", "", 100)
+      app_archive = "#{@cache_dir}-iseq-archive/#{CompileCache::Archives.name(File.realpath(Dir.pwd), true, CompileCache::ISeq::LOCATION_INDEPENDENT_ISEQ)}"
+
+      assert_equal 0, CLI.new(["precompile", "-j", "0", "--no-yaml", "app"]).run
+      assert File.exist?(stale)
+      inode = File.stat(app_archive).ino
+
+      assert_equal 0, CLI.new(["precompile", "-j", "0", "--no-yaml", "--clean", "app"]).run
+      refute File.exist?(stale)
+      assert File.exist?(yaml_archive)
+      assert_equal inode, File.stat(app_archive).ino
+    end
+
     def test_no_yaml
       path = Help.set_file("a.yaml", "foo: bar", 100)
       CompileCache::YAML.expects(:precompile).never

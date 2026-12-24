@@ -123,6 +123,22 @@ module Bootsnap
           root if root && writable_root?(root)
         end
 
+        # Deletes the archives of `cache_dir` that aren't rooted at one of `roots`, like
+        # those of gems no longer in the bundle.
+        def clean(cache_dir, roots, relocatable:)
+          keep = roots.to_h { |root| [name(root, root == @app_root, relocatable), true] }
+          release
+          parent, prefix = File.split(cache_dir)
+          Dir.glob("#{prefix}*-archive/*.bar", base: parent).each do |rel|
+            next if keep.include?(File.basename(rel))
+
+            begin
+              File.delete(File.join(parent, rel))
+            rescue SystemCallError
+            end
+          end
+        end
+
         def release
           Archive.release_all if @archives
         end

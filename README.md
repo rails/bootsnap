@@ -385,6 +385,10 @@ Example:
 $ bundle exec bootsnap precompile --gemfile app/ lib/ config/
 ```
 
+Precompiling an existing cache only compiles what changed. With `--clean`, it also deletes the cache archives it
+didn't precompile, like those of gems that are no longer in the bundle. As archives that aren't precompiled are
+deleted, pass every directory the application loads code from, including `--gemfile`.
+
 ## Relocatable cache
 
 Cache entries for files under the [application root](#application-root) are keyed by their path

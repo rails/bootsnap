@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 module Kernel
-  alias_method :require_without_bootsnap, :require
+  # Ruby 4.0 prepends a module that calls `super` to Kernel once a Ractor is created,
+  # so alias the method defined in Kernel itself rather than the prepended one.
+  original_require = instance_method(:require)
+  original_require = original_require.super_method until original_require.owner == Kernel
+  define_method(:require_without_bootsnap, original_require)
 
   alias_method :require, :require # Avoid method redefinition warnings
 

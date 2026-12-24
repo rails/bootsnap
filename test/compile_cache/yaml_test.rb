@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "open3"
 
 class CompileCacheYAMLTest < Minitest::Test
   include TmpdirHelper
@@ -322,14 +323,28 @@ class CompileCacheYAMLTest < Minitest::Test
     skip("Ractor unavailable") unless defined?(Ractor)
 
     Help.set_file("a.yml", "foo: bar\n", 100)
-    path = File.realpath("a.yml").freeze
-    experimental = Warning[:experimental]
-    Warning[:experimental] = false
-    ractor = Ractor.new(path) { |p| FakeYaml.load_file(p) }
-    error = assert_raises(Ractor::RemoteError) { ractor.respond_to?(:value) ? ractor.value : ractor.take }
-    assert_instance_of FakeYaml::Fallback, error.cause
-  ensure
-    Warning[:experimental] = experimental unless experimental.nil?
+    # Starting a Ractor leaves the process in multi-Ractor mode, which made later tests hang on CI.
+    script = <<~RUBY
+      require "yaml"
+      require "bootsnap"
+      require "bootsnap/compile_cache/yaml"
+      Bootsnap::CompileCache::YAML.init!
+      module FakeYaml
+        Fallback = Class.new(StandardError)
+        def self.load_file(_path) = raise(Fallback)
+      end
+      FakeYaml.singleton_class.prepend(Bootsnap::CompileCache::YAML::Patch)
+      Warning[:experimental] = false
+      ractor = Ractor.new(File.realpath("a.yml").freeze) { |path| FakeYaml.load_file(path) }
+      begin
+        ractor.respond_to?(:value) ? ractor.value : ractor.take
+      rescue Ractor::RemoteError => error
+        print error.cause.class
+      end
+    RUBY
+    output, error, status = Open3.capture3(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+    assert_predicate status, :success?, error
+    assert_equal "FakeYaml::Fallback", output
   end
 
   def test_storage_to_output_clears_storage

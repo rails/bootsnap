@@ -404,6 +404,8 @@ bs_revalidation_set(VALUE self, VALUE enabled)
   return enabled;
 }
 
+static const uint64_t fnv1a_64_offset_basis = 0xcbf29ce484222325ULL;
+
 static uint64_t
 fnv1a_64_iter(uint64_t h, const unsigned char *s, size_t len)
 {
@@ -427,8 +429,7 @@ fnv1a_64_iter_str(uint64_t h, const VALUE str)
 static uint64_t
 fnv1a_64_str(const VALUE str)
 {
-  uint64_t h = (uint64_t)0xcbf29ce484222325ULL;
-  return fnv1a_64_iter_str(h, str);
+  return fnv1a_64_iter_str(fnv1a_64_offset_basis, str);
 }
 
 /*

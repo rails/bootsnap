@@ -9,36 +9,25 @@ module Bootsnap
       UnsupportedTags = Class.new(Uncompilable)
 
       SUPPORTED_INTERNAL_ENCODINGS = [
-        nil, # UTF-8
+        nil,
         Encoding::UTF_8,
-        Encoding::ASCII,
-        Encoding::BINARY,
       ].freeze
+
+      SAFE_FLAG = 1
+      UNSAFE_FLAG = 0
 
       module UnsafeLoad
         extend self
 
         def input_to_storage(contents, path)
           obj = ::YAML.unsafe_load(contents, filename: path)
-          packer = CompileCache::YAML.msgpack_factory.packer
-          packer.pack(false) # not safe loaded
-          begin
-            packer.pack(obj)
-          rescue NoMethodError, RangeError
-            return UNCOMPILABLE # The object included things that we can't serialize
-          end
-          packer.to_s
+          CompileCache::YAML.dump(false, obj)
         end
 
         def storage_to_output(data, kwargs)
-          unpacker = CompileCache::YAML.msgpack_factory.unpacker(
-            CompileCache::YAML.msgpack_unpacker_options(kwargs),
-          )
-          unpacker.feed(data)
-          _safe_loaded = unpacker.unpack
-          result = unpacker.unpack
+          CompileCache::YAML.load(data, kwargs)
+        ensure
           data.clear
-          result
         end
 
         def input_to_output(data, path, kwargs)
@@ -56,24 +45,14 @@ module Bootsnap
             return UNCOMPILABLE
           end
 
-          packer = CompileCache::YAML.msgpack_factory.packer
-          packer.pack(true) # safe loaded
-          begin
-            packer.pack(obj)
-          rescue NoMethodError, RangeError
-            return UNCOMPILABLE
-          end
-          packer.to_s
+          CompileCache::YAML.dump(true, obj)
         end
 
         def storage_to_output(data, kwargs)
-          unpacker = CompileCache::YAML.msgpack_factory.unpacker(
-            CompileCache::YAML.msgpack_unpacker_options(kwargs),
-          )
-          unpacker.feed(data)
-          safe_loaded = unpacker.unpack
           # An entry compiled by unsafe_load_file is treated as stale, so it gets recompiled safely.
-          unpacker.unpack if safe_loaded
+          CompileCache::YAML.load(data, kwargs) if data.getbyte(0) == SAFE_FLAG
+        ensure
+          data.clear
         end
 
         def input_to_output(data, path, kwargs)
@@ -116,7 +95,7 @@ module Bootsnap
       end
 
       class << self
-        attr_accessor(:msgpack_factory, :supported_options)
+        attr_accessor(:supported_options)
         attr_reader(:implementation, :cache_dir)
 
         def cache_dir=(cache_dir)
@@ -152,6 +131,9 @@ module Bootsnap
         end
 
         def supported?
+          # The serializer crashes on TruffleRuby with Regexp, Time and large Integer values.
+          return false if RUBY_ENGINE == "truffleruby"
+
           require "yaml" unless defined?(::YAML)
           ::YAML.name == "Psych" && Gem::Version.new(::YAML::VERSION) >= Gem::Version.new("4")
         end
@@ -180,15 +162,13 @@ module Bootsnap
           end
         end
 
-        # Psych coerce strings to `Encoding.default_internal` but Message Pack only support
-        # UTF-8, US-ASCII and BINARY. So if Encoding.default_internal is set to anything else
-        # we can't safely use the cache
+        # Psych transcodes strings to `Encoding.default_internal`, which the cache doesn't account for.
+        # It returns the same strings for nil and UTF-8 though, and Rails sets UTF-8.
         def supported_internal_encoding?
           SUPPORTED_INTERNAL_ENCODINGS.include?(Encoding.default_internal)
         end
 
         def init!
-          require "msgpack"
           require "date"
 
           unless const_defined?(:NoTagsVisitor)
@@ -203,89 +183,6 @@ module Bootsnap
             end
             const_set(:NoTagsVisitor, visitor)
           end
-
-          # MessagePack serializes symbols as strings by default.
-          # We want them to roundtrip cleanly, so we use a custom factory.
-          # see: https://github.com/msgpack/msgpack-ruby/pull/122
-          factory = MessagePack::Factory.new
-          factory.register_type(
-            0x00,
-            Symbol,
-            packer: :to_msgpack_ext,
-            unpacker: :from_msgpack_ext,
-            optimized_symbol_parsing: true,
-          )
-
-          factory.register_type(
-            MessagePack::Timestamp::TYPE, # or just -1
-            Time,
-            packer: MessagePack::Time::Packer,
-            unpacker: MessagePack::Time::Unpacker,
-          )
-
-          factory.register_type(
-            0x01,
-            Date,
-            packer: lambda { |date, packer|
-              packer.write(date.year)
-              packer.write(date.month)
-              packer.write(date.day)
-            },
-            unpacker: lambda { |unpacker|
-              ::Date.new(unpacker.read, unpacker.read, unpacker.read)
-            },
-            recursive: true,
-          )
-
-          factory.register_type(
-            0x02,
-            Regexp,
-            packer: ->(value) { Marshal.dump(value) },
-            unpacker: ->(payload) { Marshal.load(payload) },
-          )
-
-          factory.register_type(
-            0x03,
-            DateTime,
-            packer: lambda { |dt, packer|
-              packer.write(dt.year)
-              packer.write(dt.month)
-              packer.write(dt.day)
-              packer.write(dt.hour)
-              packer.write(dt.minute)
-
-              sec = dt.sec + dt.sec_fraction
-              packer.write(sec.numerator)
-              packer.write(sec.denominator)
-
-              offset = dt.offset
-              packer.write(offset.numerator)
-              packer.write(offset.denominator)
-            },
-            unpacker: lambda { |unpacker|
-              ::DateTime.new(
-                unpacker.read, # year
-                unpacker.read, # month
-                unpacker.read, # day
-                unpacker.read, # hour
-                unpacker.read, # minute
-                Rational(unpacker.read, unpacker.read), # sec fraction
-                Rational(unpacker.read, unpacker.read), # offset fraction
-              )
-            },
-            recursive: true,
-          )
-
-          require "msgpack/bigint"
-          factory.register_type(
-            0x04,
-            Integer,
-            packer: MessagePack::Bigint.method(:to_msgpack_ext),
-            unpacker: MessagePack::Bigint.method(:from_msgpack_ext),
-            oversized_integer_extension: true,
-          )
-
-          self.msgpack_factory = factory
 
           self.supported_options = []
           params = ::YAML.method(:load).parameters
@@ -308,12 +205,18 @@ module Bootsnap
           NoTagsVisitor.new(scanner, loader).visit(ast)
         end
 
-        def msgpack_unpacker_options(kwargs)
-          return kwargs unless kwargs&.key?(:symbolize_names)
+        def dump(safe, obj)
+          buffer = (safe ? SAFE_FLAG : UNSAFE_FLAG).chr.b
+          Bootsnap::Serializer.dump(obj, buffer)
+        rescue Bootsnap::Serializer::UnsupportedType
+          UNCOMPILABLE
+        end
 
-          kwargs = kwargs.dup
-          kwargs[:symbolize_keys] = kwargs.delete(:symbolize_names)
-          kwargs
+        # Returning nil makes the native fetch discard the entry and recompile it.
+        def load(data, kwargs)
+          Bootsnap::Serializer.load(data, 1, kwargs&.[](:freeze), kwargs&.[](:symbolize_names))
+        rescue Bootsnap::Serializer::MalformedError
+          nil
         end
       end
     end

@@ -37,6 +37,4 @@ Gem::Specification.new do |spec|
     spec.platform    = Gem::Platform::RUBY
     spec.extensions  = ["ext/bootsnap/extconf.rb"]
   end
-
-  spec.add_dependency("msgpack", "~> 1.5")
 end

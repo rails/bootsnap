@@ -84,6 +84,7 @@ module Bootsnap
     end
 
     def test_precompile_yaml
+      skip("YAML cache unsupported") unless CompileCache::YAML.supported?
       path = Help.set_file("a.yaml", "foo: bar", 100)
       CompileCache::YAML.expects(:precompile).with(File.expand_path(path))
       assert_equal 0, CLI.new(["precompile", "-j", "0", path]).run

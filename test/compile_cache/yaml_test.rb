@@ -19,7 +19,7 @@ class CompileCacheYAMLTest < Minitest::Test
   end
 
   def setup
-    skip("Unsupported platform") unless Bootsnap::CompileCache.supported?
+    skip("Unsupported platform") unless Bootsnap::CompileCache.supported? && Bootsnap::CompileCache::YAML.supported?
     super
     Bootsnap::CompileCache::YAML.init!
     FakeYaml.singleton_class.prepend(Bootsnap::CompileCache::YAML::Patch)
@@ -96,9 +96,26 @@ class CompileCacheYAMLTest < Minitest::Test
     Help.set_file("a.yml", YAML.dump(sym), 100)
     # YAML is limited to UTF-8 and UTF-16 by spec, but Psych does respect Encoding.default_internal
     # so strings and symbol can actually be of any encoding.
-    assert_raises FakeYaml::Fallback do
-      with_default_encoding_internal(Encoding::EUC_JP) do
-        FakeYaml.load_file("a.yml")
+    with_default_encoding_internal(Encoding::EUC_JP) do
+      assert_raises(FakeYaml::Fallback) { FakeYaml.load_file("a.yml") }
+      assert_raises(FakeYaml::Fallback) { FakeYaml.unsafe_load_file("a.yml") }
+      refute Bootsnap::CompileCache::YAML.precompile("a.yml")
+    end
+  end
+
+  def test_nil_and_utf8_default_internal_share_cache_entries
+    Help.set_file("a.yml", YAML.dump({"壁" => ["耳あり", :障子に目あり], :ascii => "plain"}), 100)
+    FakeYaml.load_file("a.yml")
+    Bootsnap::CompileCache::YAML::SafeLoad.expects(:input_to_storage).never
+
+    [nil, Encoding::UTF_8].each do |encoding|
+      with_default_encoding_internal(encoding) do
+        expected = ::YAML.load_file("a.yml")
+        2.times do
+          actual = FakeYaml.load_file("a.yml")
+          assert_equal expected, actual
+          assert_equal deep_encodings(expected), deep_encodings(actual), "with default_internal=#{encoding.inspect}"
+        end
       end
     end
   end
@@ -315,6 +332,57 @@ class CompileCacheYAMLTest < Minitest::Test
     Warning[:experimental] = experimental unless experimental.nil?
   end
 
+  def test_storage_to_output_clears_storage
+    yaml = Bootsnap::CompileCache::YAML
+
+    safe = yaml.dump(true, {"foo" => ["bar"]})
+    assert_equal({"foo" => ["bar"]}, yaml::SafeLoad.storage_to_output(safe, nil))
+    assert_empty safe
+
+    unsafe = yaml.dump(false, {"foo" => /bar/})
+    assert_equal({"foo" => /bar/}, yaml::UnsafeLoad.storage_to_output(unsafe, nil))
+    assert_empty unsafe
+
+    unsafe = yaml.dump(false, {"foo" => /bar/})
+    assert_nil yaml::SafeLoad.storage_to_output(unsafe, nil)
+    assert_empty unsafe
+
+    malformed = +"\x01\xc1".b
+    assert_nil yaml::SafeLoad.storage_to_output(malformed, nil)
+    assert_empty malformed
+  end
+
+  def test_cache_hit_options
+    skip unless ::Bootsnap::CompileCache::YAML.supported_options.include?(:freeze)
+
+    Help.set_file("a.yml", "foo: [bar]\n", 100)
+    FakeYaml.load_file("a.yml")
+
+    2.times do
+      result = FakeYaml.load_file("a.yml", freeze: true)
+      assert_predicate result, :frozen?
+      assert_predicate result["foo"], :frozen?
+      assert_predicate result["foo"][0], :frozen?
+      refute_predicate FakeYaml.load_file("a.yml")["foo"], :frozen?
+      assert_equal({foo: ["bar"]}, FakeYaml.load_file("a.yml", symbolize_names: true))
+    end
+  end
+
+  def test_malformed_cache_is_regenerated
+    Help.set_file("a.yml", "foo: [bar]\n", 100)
+    FakeYaml.load_file("a.yml")
+
+    cache_file = Dir.glob("#{Bootsnap::CompileCache::YAML.cache_dir}/**/*").find { |f| File.file?(f) }
+    payload_size = Bootsnap::CompileCache::YAML.dump(true, {"foo" => ["bar"]}).bytesize
+    content = File.binread(cache_file)
+    header_size = content.bytesize - payload_size
+    # 0xc1 is the one marker MessagePack never uses.
+    File.binwrite(cache_file, content.byteslice(0, header_size) + "\x01".b + ("\xc1".b * (payload_size - 1)))
+
+    assert_equal({"foo" => ["bar"]}, FakeYaml.load_file("a.yml"))
+    assert_equal content, File.binread(cache_file)
+  end
+
   def test_precompile_with_unsupported_psych
     Bootsnap::CompileCache::YAML.stub(:supported?, false) do
       refute Bootsnap::CompileCache::YAML.precompile("a.yml")
@@ -322,6 +390,14 @@ class CompileCacheYAMLTest < Minitest::Test
   end
 
   private
+
+  def deep_encodings(obj)
+    case obj
+    when Hash then obj.map { |k, v| [deep_encodings(k), deep_encodings(v)] }
+    when Array then obj.map { |v| deep_encodings(v) }
+    when String, Symbol then obj.encoding
+    end
+  end
 
   def with_default_encoding_internal(encoding)
     original_internal = Encoding.default_internal

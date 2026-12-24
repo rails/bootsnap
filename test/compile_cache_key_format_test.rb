@@ -54,7 +54,7 @@ class CompileCacheKeyFormatTest < Minitest::Test
 
     key = cache_key_for_file(FILE)
     hash = Help.fnv1a_64(Bootsnap::RUBY_CACHE_KEY)
-    hash = Help.fnv1a_64_iter(hash, [9].pack("L"))
+    hash = Help.fnv1a_64_iter(hash, [10].pack("L"))
     hash = Help.fnv1a_64_iter(hash, [Zlib.crc32(RubyVM::InstructionSequence.compile_option.inspect)].pack("L"))
     assert_equal([hash].pack("Q"), key[R[:ruby_version_digest]])
   end

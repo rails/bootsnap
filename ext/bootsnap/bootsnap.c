@@ -86,7 +86,7 @@ struct bs_cache_key {
 STATIC_ASSERT(sizeof(struct bs_cache_key) == KEY_SIZE);
 
 /* Effectively a schema version. Bumping invalidates all previous caches */
-static const uint32_t bootsnap_cache_version = 9;
+static const uint32_t bootsnap_cache_version = 10;
 
 /* Invalidates cache when switching ruby version, platform or ABI */
 static uint64_t base_ruby_version_digest = 0;
@@ -286,10 +286,13 @@ bs_rb_scan_dir(VALUE self, VALUE abspath)
  *
  * We also populate some semi-static information about the current OS and so on.
  */
+void Init_bootsnap_serializer(VALUE rb_mBootsnap);
+
 void
 Init_bootsnap(void)
 {
   rb_mBootsnap = rb_define_module("Bootsnap");
+  Init_bootsnap_serializer(rb_mBootsnap);
 
   id_storage_to_output = rb_intern("storage_to_output");
   id_input_to_output = rb_intern("input_to_output");

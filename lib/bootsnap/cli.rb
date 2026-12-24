@@ -58,8 +58,7 @@ module Bootsnap
         @work_pool.spawn
 
         main_sources = sources.map { |d| File.expand_path(d) }
-        precompile_ruby_files(main_sources)
-        precompile_yaml_files(main_sources)
+        paths = [[main_sources, exclude]]
 
         if compile_gemfile
           # Gems that include JSON or YAML files usually don't put them in `lib/`.
@@ -71,9 +70,10 @@ module Bootsnap
           gem_pattern = %r{^#{Regexp.escape(Bundler.bundle_path.to_s)}/?(?:bundler/)?gems/[^/]+}
           gem_paths = $LOAD_PATH.map { |p| p[gem_pattern] || p }.uniq
 
-          precompile_ruby_files(gem_paths, exclude: gem_exclude)
-          precompile_yaml_files(gem_paths, exclude: gem_exclude)
+          paths << [gem_paths, gem_exclude]
         end
+
+        precompile_files(paths)
 
         if (exitstatus = @work_pool.shutdown)
           exit(exitstatus)
@@ -124,39 +124,32 @@ module Bootsnap
 
     private
 
-    def precompile_yaml_files(load_paths, exclude: self.exclude)
-      return unless yaml
+    def precompile_files(paths_and_excludes)
+      paths_and_excludes.each do |load_paths, exclude|
+        load_paths.each do |path|
+          next if exclude&.match?(path)
 
-      load_paths.each do |path|
-        if !exclude || !exclude.match?(path)
-          list_files(path, "**/*.{yml,yaml}").each do |yaml_file|
-            # We ignore hidden files to not match the various .ci.yml files
-            if !File.basename(yaml_file).start_with?(".") && (!exclude || !exclude.match?(yaml_file))
-              @work_pool.push(:yaml, yaml_file)
-            end
-          end
+          list_ruby_files(path, exclude).each { |file| @work_pool.push(:ruby, file) } if iseq
+          list_yaml_files(path, exclude).each { |file| @work_pool.push(:yaml, file) } if yaml
         end
       end
+    end
+
+    def list_ruby_files(path, exclude)
+      files = list_files(path, "**/{*.rb,*.rake,Rakefile}")
+      exclude ? files.grep_v(exclude) : files
+    end
+
+    # We ignore hidden files to not match the various .ci.yml files
+    def list_yaml_files(path, exclude)
+      files = list_files(path, "**/*.{yml,yaml}").reject { |file| File.basename(file).start_with?(".") }
+      exclude ? files.grep_v(exclude) : files
     end
 
     def precompile_yaml(*yaml_files)
       Array(yaml_files).each do |yaml_file|
         if CompileCache::YAML.precompile(yaml_file) && verbose
           $stderr.puts(yaml_file)
-        end
-      end
-    end
-
-    def precompile_ruby_files(load_paths, exclude: self.exclude)
-      return unless iseq
-
-      load_paths.each do |path|
-        if !exclude || !exclude.match?(path)
-          list_files(path, "**/{*.rb,*.rake,Rakefile}").each do |ruby_file|
-            if !exclude || !exclude.match?(ruby_file)
-              @work_pool.push(:ruby, ruby_file)
-            end
-          end
         end
       end
     end

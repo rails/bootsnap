@@ -1625,9 +1625,19 @@ bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, 
 }
 
 /* Archives pack the cache entries of a gem (or of the app) in one file. Only the
- * directory (header, index and paths) of the most recently used ones is mapped, and
- * entries are read on demand, so that memory usage stays low. */
+ * directory (header, index and paths) of the most recently used ones is mapped, or
+ * read on Windows, and entries are read on demand, so that memory usage stays low. */
+#ifdef _WIN32
+/* Like rename, Ruby only maps open, close, etc. to its win32 layer for its own sources.
+ * Unlike the C runtime, it can open with FILE_SHARE_DELETE, so that other processes can
+ * replace an archive this one has open. */
+#define bs_archive_open(path) rb_w32_uopen(path, O_RDONLY | O_BINARY | O_SHARE_DELETE)
+#define bs_archive_close_fd(fd) rb_w32_close(fd)
+#else
 #include <sys/mman.h>
+#define bs_archive_open(path) open(path, O_RDONLY | O_CLOEXEC)
+#define bs_archive_close_fd(fd) close(fd)
+#endif
 
 #define ARCHIVE_RECENT 8
 
@@ -1656,7 +1666,9 @@ struct bs_archive {
   char *directory;
   size_t directory_size;
   uint64_t size;
+#ifndef _WIN32
   uid_t owner;
+#endif
   bool missing;
   /* Some entries were found fresh only after comparing their contents, so a
    * rebuild would record their new mtime. */
@@ -1686,12 +1698,16 @@ static void
 bs_archive_close(struct bs_archive *archive)
 {
   if (archive->directory) {
+#ifdef _WIN32
+    ruby_xfree(archive->directory);
+#else
     munmap(archive->directory, archive->directory_size);
+#endif
     archive->directory = NULL;
     archive->directory_size = 0;
   }
   if (archive->fd >= 0) {
-    close(archive->fd);
+    bs_archive_close_fd(archive->fd);
     archive->fd = -1;
   }
 }
@@ -1699,13 +1715,23 @@ bs_archive_close(struct bs_archive *archive)
 static bool
 bs_archive_pread(int fd, void *buffer, size_t size, uint64_t offset)
 {
+#ifdef _WIN32
+  /* rb_w32_pread needs Ruby 3.3. Each archive has its own fd, so moving its offset is safe. */
+  if (rb_w32_lseek(fd, offset, SEEK_SET) < 0) return false;
+  return rb_w32_read(fd, buffer, size) == (ssize_t)size;
+#else
   return pread(fd, buffer, size, offset) == (ssize_t)size;
+#endif
 }
 
 static bool
 bs_archive_trusted_p(const struct bs_archive *archive, const struct stat *source_stat)
 {
+#ifdef _WIN32
+  return true;
+#else
   return bs_trusted_cache_owner_p(archive->owner, source_stat);
+#endif
 }
 
 static void
@@ -1853,7 +1879,7 @@ bs_archive_map(VALUE self, struct bs_archive *archive)
   if (archive->missing) return false;
 
   if (archive->fd < 0) {
-    archive->fd = open(RSTRING_PTR(archive->path), O_RDONLY | O_CLOEXEC);
+    archive->fd = bs_archive_open(RSTRING_PTR(archive->path));
     if (archive->fd < 0) return bs_archive_reset(self, archive, true);
   }
 
@@ -1864,9 +1890,17 @@ bs_archive_map(VALUE self, struct bs_archive *archive)
     return bs_archive_reset(self, archive, true);
   }
 
+#ifdef _WIN32
+  char *directory = ruby_xmalloc(header.entries_offset);
+  if (!bs_archive_pread(archive->fd, directory, header.entries_offset, 0)) {
+    ruby_xfree(directory);
+    return bs_archive_reset(self, archive, true);
+  }
+#else
   void *directory = mmap(NULL, header.entries_offset, PROT_READ, MAP_SHARED, archive->fd, 0);
   if (directory == MAP_FAILED) return bs_archive_reset(self, archive, true);
   archive->owner = statbuf.st_uid;
+#endif
 
   archive->directory = directory;
   archive->directory_size = header.entries_offset;
@@ -2167,6 +2201,21 @@ bs_archive_write_file(char *tmp_path, const char *path, const char *buffer, size
 
 static VALUE bs_archive_invalidate(VALUE self);
 
+#ifdef _WIN32
+/* Windows can't replace a file this process still has open, even with FILE_SHARE_DELETE.
+ * Closed archives are mapped again on their next use. */
+static void
+bs_archive_release_path(struct bs_archive *archive)
+{
+  bs_archive_close(archive);
+  rb_len_t len = RARRAY_LEN(recent_archives);
+  for (rb_len_t index = 0; index < len; index++) {
+    struct bs_archive *other = bs_archive_get(RARRAY_AREF(recent_archives, index));
+    if (RTEST(rb_str_equal(other->path, archive->path))) bs_archive_close(other);
+  }
+}
+#endif
+
 /* Atomically replaces the archive with `entries`, a Hash of source path to entry
  * (a cache key followed by its data). Returns whether it was written. */
 static VALUE
@@ -2226,6 +2275,9 @@ bs_archive_write(VALUE self, VALUE entries_v)
   rb_str_set_len(buffer_v, size);
   RB_GC_GUARD(entries_v);
 
+#ifdef _WIN32
+  bs_archive_release_path(archive);
+#endif
   if (!bs_archive_write_file(RSTRING_PTR(tmp_path_v), RSTRING_PTR(archive->path), buffer, size)) return Qfalse;
   bs_archive_invalidate(self);
   return Qtrue;

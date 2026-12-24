@@ -156,7 +156,7 @@ module Bootsnap
           abspath = abspath.to_s
 
           cache_key = LOCATION_INDEPENDENT_ISEQ ? Bootsnap.normalize_path(abspath) : abspath
-          compiler = compiler_selector&.call(abspath) || default_compiler
+          compiler = compiler_for(abspath)
 
           # Having coverage enabled prevents iseq dumping/loading.
           if coverage_on?
@@ -189,9 +189,13 @@ module Bootsnap
           end
         end
 
+        def self.compiler_for(abspath)
+          compiler_selector&.call(abspath) || default_compiler
+        end
+
         def self.precompile(path)
           abspath = path.to_s
-          compiler = compiler_selector&.call(abspath) || default_compiler
+          compiler = compiler_for(abspath)
 
           cache_key = LOCATION_INDEPENDENT_ISEQ ? Bootsnap.normalize_path(abspath) : abspath
 

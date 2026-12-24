@@ -127,7 +127,7 @@ static VALUE bs_revalidation_set(VALUE self, VALUE enabled);
 #ifndef _WIN32
 static VALUE bs_test_euid_set(VALUE self, VALUE uid);
 #endif
-static VALUE bs_compile_option_crc32_set(VALUE self, VALUE crc32_v);
+static VALUE bs_compile_option_set(VALUE self, VALUE compile_option_v);
 static VALUE bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
 static VALUE bs_rb_fetch_iseq(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
 static VALUE bs_release_iseq_buffer(VALUE self);
@@ -341,7 +341,7 @@ Init_bootsnap(void)
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "fetch_iseq", bs_rb_fetch_iseq, 6);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "release_iseq_buffer", bs_release_iseq_buffer, 0);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "precompile", bs_rb_precompile, 5);
-  rb_define_module_function(rb_mBootsnap_CompileCache_Native, "compile_option_crc32=", bs_compile_option_crc32_set, 1);
+  rb_define_module_function(rb_mBootsnap_CompileCache_Native, "compile_option=", bs_compile_option_set, 1);
 
 #ifndef _WIN32
   current_euid = geteuid();
@@ -434,18 +434,11 @@ fnv1a_64_str(const VALUE str)
 /*
  * Bootsnap's ruby code registers a hook that notifies us via this function
  * when compile_option changes. These changes invalidate all existing caches.
- *
- * Note that on 32-bit platforms, a CRC32 can't be represented in a Fixnum, but
- * can be represented by a uint.
  */
 static VALUE
-bs_compile_option_crc32_set(VALUE self, VALUE crc32_v)
+bs_compile_option_set(VALUE self, VALUE compile_option_v)
 {
-  if (!RB_TYPE_P(crc32_v, T_BIGNUM) && !RB_TYPE_P(crc32_v, T_FIXNUM)) {
-    Check_Type(crc32_v, T_FIXNUM);
-  }
-  uint32_t crc32 = (uint32_t)NUM2UINT(crc32_v);
-  current_ruby_version_digest = fnv1a_64_iter(base_ruby_version_digest, (unsigned char *)&crc32, sizeof(crc32));
+  current_ruby_version_digest = fnv1a_64_iter_str(base_ruby_version_digest, compile_option_v);
   return Qnil;
 }
 

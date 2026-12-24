@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "bootsnap/bootsnap"
-require "zlib"
 
 module Bootsnap
   module CompileCache
@@ -246,9 +245,7 @@ module Bootsnap
         end
 
         def self.compile_option_updated
-          option = RubyVM::InstructionSequence.compile_option
-          crc = Zlib.crc32(option.inspect)
-          Bootsnap::CompileCache::Native.compile_option_crc32 = crc
+          Bootsnap::CompileCache::Native.compile_option = RubyVM::InstructionSequence.compile_option.inspect
           FROZEN_STRING_LITERAL.update_options
         end
         compile_option_updated if supported?

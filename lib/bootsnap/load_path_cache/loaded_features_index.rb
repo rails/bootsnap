@@ -33,14 +33,15 @@ module Bootsnap
         # enterprising reader, feels inclined to solve this problem - we could
         # parallel the work done with ChangeObserver on $LOAD_PATH to mirror
         # updates to our @lfi.
+        load_path_prefixes = $LOAD_PATH.map { |lpe| File.join(lpe, "") }
         $LOADED_FEATURES.each do |feat|
           hash = feat.hash
-          $LOAD_PATH.each do |lpe|
-            next unless feat.start_with?(lpe)
+          load_path_prefixes.each do |prefix|
+            next unless feat.start_with?(prefix)
 
             # /a/b/lib/my/foo.rb
             #          ^^^^^^^^^
-            short = feat[(lpe.length + 1)..]
+            short = feat[prefix.length..]
             stripped = strip_extension_if_elidable(short)
             @lfi[short] = hash
             @lfi[stripped] = hash

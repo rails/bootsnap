@@ -182,6 +182,14 @@ class CompileCacheYAMLTest < Minitest::Test
     end
   end
 
+  def test_load_file_uses_cache_compiled_by_unsafe_load_file
+    Help.set_file("a.yml", "foo: [bar]\n", 100)
+    assert_equal({"foo" => ["bar"]}, FakeYaml.unsafe_load_file("a.yml"))
+
+    Bootsnap::CompileCache::YAML::SafeLoad.expects(:input_to_output).never
+    2.times { assert_equal({"foo" => ["bar"]}, FakeYaml.load_file("a.yml")) }
+  end
+
   def test_precompile_regexp
     Help.set_file("a.yml", ::YAML.dump(foo: /bar/), 100)
     assert Bootsnap::CompileCache::YAML.precompile("a.yml")

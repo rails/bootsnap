@@ -93,6 +93,15 @@ module Bootsnap
             rescue TypeError, SyntaxError # Ruby [Bug #18250] & [Bug #22023]
               UNCOMPILABLE
             end
+          elsif LOCATION_INDEPENDENT_ISEQ
+            # Cached iseqs get their realpath when loaded, and resolving it costs a syscall,
+            # so a trailing byte records whether the source was reached through a symlink.
+            def input_to_storage(_, path)
+              iseq = RubyVM::InstructionSequence.compile_file(path, @compile_options)
+              iseq.to_binary << (iseq.absolute_path == File.expand_path(path) ? 0 : 1)
+            rescue SyntaxError # Ruby [Bug #22023]
+              UNCOMPILABLE
+            end
           else
             def input_to_storage(_, path)
               RubyVM::InstructionSequence.compile_file(path, @compile_options).to_binary
@@ -103,7 +112,9 @@ module Bootsnap
 
           if LOCATION_INDEPENDENT_ISEQ
             def storage_to_output(binary, abspath)
-              iseq = RubyVM::InstructionSequence.load_from_binary(binary, abspath, abspath)
+              realpath = binary.getbyte(-1) == 0 ? abspath : File.realpath(abspath)
+              binary = binary.byteslice(0, binary.bytesize - 1)
+              iseq = RubyVM::InstructionSequence.load_from_binary(binary, abspath, realpath)
               binary.clear
               iseq
             rescue RuntimeError => error
@@ -135,7 +146,7 @@ module Bootsnap
                 RubyVM::InstructionSequence.compile(
                   source.force_encoding(Encoding.default_external),
                   path,
-                  path,
+                  File.realpath(path),
                   nil,
                   @compile_options,
                 )

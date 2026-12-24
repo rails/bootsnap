@@ -25,12 +25,12 @@ class CompileCacheTest < Minitest::Test
     Bootsnap::CompileCache::Native._test_euid = Process.euid + 1
   end
 
-  def test_compile_option_crc32
-    # Just assert that this works.
-    Bootsnap::CompileCache::Native.compile_option_crc32 = 0xffffffff
-    assert_raises(RangeError) do
-      Bootsnap::CompileCache::Native.compile_option_crc32 = 0xffffffff + 1
+  def test_compile_option_type_check
+    assert_raises(TypeError) do
+      Bootsnap::CompileCache::Native.compile_option = 42
     end
+  ensure
+    Bootsnap::CompileCache::ISeq.compile_option_updated
   end
 
   def test_coverage_running

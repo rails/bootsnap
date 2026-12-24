@@ -10,6 +10,7 @@ if %w[ruby truffleruby].include?(RUBY_ENGINE)
   have_func "ruby_xfree_sized", "ruby.h"
   have_func "rb_hash_new_capa", "ruby.h"
   have_type "rb_len_t", "ruby.h"
+  have_const "RUBY_TYPED_EMBEDDABLE", "ruby.h"
 
   unless RUBY_PLATFORM.match?(/mswin|mingw|cygwin/)
     append_cppflags ["-D_GNU_SOURCE"] # Needed of O_NOATIME

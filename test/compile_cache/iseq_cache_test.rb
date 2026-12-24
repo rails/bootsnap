@@ -107,6 +107,7 @@ class CompileCacheISeqTest < Minitest::Test
   def test_input_to_output_encoding
     compiler = Bootsnap::CompileCache::ISeq::FROZEN_STRING_LITERAL
     source = "_a = 'fée'.encoding".b
+    File.binwrite("a.rb", source)
     iseq = compiler.input_to_output(source, "a.rb", nil)
     assert_equal Encoding.default_external, iseq.eval
   end
@@ -132,6 +133,34 @@ class CompileCacheISeqTest < Minitest::Test
         end
       end
     end
+  end
+
+  def test_symlinked_path_keeps_realpath
+    FileUtils.mkdir("real")
+    File.symlink(File.expand_path("real"), "link")
+    File.write("real/a.rb", "__dir__")
+    path = File.expand_path("link/a.rb")
+    real_path = File.expand_path("real/a.rb")
+
+    events = []
+    Bootsnap.instrumentation = ->(event, _path) { events << event }
+
+    [Bootsnap::CompileCache::ISeq::DEFAULT, Bootsnap::CompileCache::ISeq::FROZEN_STRING_LITERAL].each do |compiler|
+      Bootsnap::CompileCache::ISeq.default_compiler = compiler
+      [path, real_path].each do |fetched_path|
+        events.clear
+        2.times do
+          iseq = Bootsnap::CompileCache::ISeq.fetch(fetched_path)
+          assert_equal fetched_path, iseq.path
+          assert_equal real_path, iseq.absolute_path
+          assert_equal File.dirname(real_path), iseq.eval
+        end
+        assert_equal %i[miss hit], events
+      end
+    end
+  ensure
+    Bootsnap.instrumentation = nil
+    Bootsnap::CompileCache::ISeq.default_compiler = Bootsnap::CompileCache::ISeq::DEFAULT
   end
 
   def test_coverage_supported_compares_versions_numerically

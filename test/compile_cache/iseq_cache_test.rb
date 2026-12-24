@@ -15,7 +15,7 @@ class CompileCacheISeqTest < Minitest::Test
     skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
 
     compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
-    path = File.expand_path(Help.set_file("a.rb", "40 + 2", 100))
+    path = File.expand_path(Help.set_file("a.rb", "40.+(2)", 100))
     fetch = -> { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
 
     fetch.call # miss, populates the cache
@@ -34,7 +34,7 @@ class CompileCacheISeqTest < Minitest::Test
     skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
 
     compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
-    path = File.expand_path(Help.set_file("a.rb", "40 + 2", 100))
+    path = File.expand_path(Help.set_file("a.rb", "40.+(2)", 100))
     fetch = -> { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
     fetch.call
 
@@ -53,8 +53,10 @@ class CompileCacheISeqTest < Minitest::Test
     skip("rb_iseq_load_from_binary unavailable") unless Bootsnap::CompileCache::Native::DIRECT_ISEQ_LOAD
 
     compiler = Bootsnap::CompileCache::ISeq::Compiler.new("-direct")
-    small = File.expand_path(Help.set_file("small.rb", "40 + 2", 100))
-    large_source = [*(1..2000).map { |i| "def m#{i}(a, b = #{i}); a + b + #{i}; end" }, "m2000(1)"].join("\n")
+    small = File.expand_path(Help.set_file("small.rb", "40.+(2)", 100))
+    # Methods go in a fresh class so evaluating the iseq repeatedly doesn't redefine them.
+    methods = (1..2000).map { |i| "def m#{i}(a, b = #{i}); a + b + #{i}; end" }
+    large_source = ["Class.new do", *methods, "end.new.m2000(1)"].join("\n")
     large = File.expand_path(Help.set_file("large.rb", large_source, 100))
     fetch = ->(path) { Bootsnap::CompileCache::Native.fetch_iseq(Bootsnap::CompileCache::ISeq.cache_dir, compiler.namespace, path, path, compiler, path) }
     [small, large].each(&fetch) # miss, populates the cache

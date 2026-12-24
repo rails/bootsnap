@@ -38,7 +38,7 @@ module Bootsnap
         Bootsnap::CompileCache::Native.revalidation = revalidation
       end
 
-      if supported? && iseq && ISeq.supported?
+      if supported? && ((iseq && ISeq.supported?) || (yaml && defined?(YAML) && YAML.supported?))
         require_relative "compile_cache/archives"
         Archives.setup(readonly: readonly)
       end

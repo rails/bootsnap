@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "bootsnap/compile_cache/archives"
+require "bootsnap/compile_cache/yaml"
 
 class CompileCacheArchiveTest < Minitest::Test
   include CompileCacheISeqHelper
@@ -10,6 +10,7 @@ class CompileCacheArchiveTest < Minitest::Test
   ISeq = Bootsnap::CompileCache::ISeq
   Archive = Bootsnap::CompileCache::Archive
   Archives = Bootsnap::CompileCache::Archives
+  YAMLCache = Bootsnap::CompileCache::YAML
   Native = Bootsnap::CompileCache::Native
 
   def setup
@@ -188,6 +189,27 @@ class CompileCacheArchiveTest < Minitest::Test
                  Archives.name(File.join(@tmp_dir, "other", "gems", "foo-1.0"), ISeq::LOCATION_INDEPENDENT_ISEQ)
   end
 
+  def test_yaml_gem_archive_is_built_on_miss_and_used_afterwards
+    with_yaml_cache do
+      Archives.setup(readonly: false)
+      path = Help.set_file(gem_file("foo-1.0", "config/locales/en.yml"), "en:\n  hello: world\n", 100)
+      falsy = Help.set_file(gem_file("foo-1.0", "config/off.yml"), "--- false\n", 100)
+
+      2.times do
+        assert_equal({"en" => {"hello" => "world"}}, YAMLCache.fetch(path, YAMLCache::SafeLoad, nil))
+        assert_equal false, YAMLCache.fetch(falsy, YAMLCache::SafeLoad, nil)
+      end
+
+      yaml_events = @events.select { |_, file| file.end_with?(".yml") }
+      assert_equal [[:miss, falsy], [:miss, path]].sort, yaml_events.first(2).sort
+      assert_equal [[:hit, path], [:hit, falsy], [:hit, path], [:hit, falsy]], yaml_events.drop(2)
+      root = File.join(@gem_home, "gems", "foo-1.0")
+      archive = "#{YAMLCache.cache_dir}-archive/#{Archives.name(root, true)}"
+      assert_equal %w[config/locales/en.yml config/off.yml], read_archive(archive).keys.sort
+      assert_empty(Dir["#{YAMLCache.cache_dir}/**/*"].select { |file| File.file?(file) })
+    end
+  end
+
   def test_untrusted_archive_entries_are_ignored
     skip("Requires a source file owned by root") unless File.exist?("/etc/hosts") && File.stat("/etc/hosts").uid == 0
     skip("Files owned by root are always trusted") if Process.euid == 0
@@ -227,6 +249,18 @@ class CompileCacheArchiveTest < Minitest::Test
     Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
   end
 
+  def test_yaml_archive_keeps_safe_load_rules
+    with_yaml_cache do
+      Archives.setup(readonly: false)
+      path = Help.set_file(gem_file("foo-1.0", "config/date.yml"), "--- 2023-01-20\n", 100)
+
+      2.times do
+        assert_equal Date.new(2023, 1, 20), YAMLCache.fetch(path, YAMLCache::UnsafeLoad, nil)
+        assert_raises(Psych::DisallowedClass) { YAMLCache.fetch(path, YAMLCache::SafeLoad, nil) }
+      end
+    end
+  end
+
   private
 
   def gem_file(gem, rel)
@@ -240,6 +274,15 @@ class CompileCacheArchiveTest < Minitest::Test
 
   def iseq_archive_for(path)
     Archives.archive_for(path, ISeq.cache_dir, nil, relocatable: ISeq::LOCATION_INDEPENDENT_ISEQ)
+  end
+
+  def with_yaml_cache
+    YAMLCache.init!
+    previous = YAMLCache.cache_dir
+    YAMLCache.cache_dir = File.join(@tmp_dir, "compile-cache")
+    yield
+  ensure
+    YAMLCache.instance_variable_set(:@cache_dir, previous)
   end
 
   def per_file_entries

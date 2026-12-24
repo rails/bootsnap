@@ -140,27 +140,27 @@ enum cache_status {
   stale,
 };
 static void bs_cache_path(VALUE cachedir_v, VALUE namespace_v, VALUE key_v, char (* cache_path)[MAX_CACHEPATH_SIZE]);
-static int bs_read_key(int fd, struct bs_cache_key * key);
-static enum cache_status cache_key_equal_fast_path(struct bs_cache_key * k1, struct bs_cache_key * k2);
-static int cache_key_equal_slow_path(struct bs_cache_key * current_key, struct bs_cache_key * cached_key, const VALUE input_data);
-static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_key *old_key, int cache_fd, const char ** errno_provenance);
+static int bs_read_key(int fd, struct bs_cache_key *key);
+static enum cache_status cache_key_equal_fast_path(struct bs_cache_key *k1, struct bs_cache_key *k2);
+static int cache_key_equal_slow_path(struct bs_cache_key *current_key, struct bs_cache_key *cached_key, const VALUE input_data);
+static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_key *old_key, int cache_fd, const char **errno_provenance);
 
-static void bs_cache_key_digest(struct bs_cache_key * key, const VALUE input_data);
-static VALUE bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq);
-static VALUE bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler);
-static int stat_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance);
-static int open_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance);
-static int fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance, bool direct_iseq);
+static void bs_cache_key_digest(struct bs_cache_key *key, const VALUE input_data);
+static VALUE bs_fetch(char *path, VALUE path_v, char *cache_path, VALUE handler, VALUE args, bool direct_iseq);
+static VALUE bs_precompile(char *path, VALUE path_v, char *cache_path, VALUE handler);
+static int stat_current_file(const char *path, struct bs_cache_key *key, struct stat *statbuf, const char **errno_provenance);
+static int open_current_file(const char *path, struct bs_cache_key *key, struct stat *statbuf, const char **errno_provenance);
+static int fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE *output_data, int *exception_tag, const char **errno_provenance, bool direct_iseq);
 static uint64_t get_ruby_version_digest(void);
 
 /*
  * Helper functions to call ruby methods on handler object without crashing on
  * exception.
  */
-static int bs_storage_to_output(VALUE handler, VALUE args, VALUE storage_data, VALUE * output_data);
+static int bs_storage_to_output(VALUE handler, VALUE args, VALUE storage_data, VALUE *output_data);
 static VALUE prot_input_to_output(VALUE arg);
-static void bs_input_to_output(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE * output_data, int * exception_tag);
-static int bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE * storage_data);
+static void bs_input_to_output(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE *output_data, int *exception_tag);
+static int bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE *storage_data);
 struct s2o_data;
 struct i2o_data;
 struct i2s_data;
@@ -379,7 +379,7 @@ try_warn_untrusted_cache(VALUE cache_path)
 }
 
 static int
-bs_warn_untrusted_cache(const char * cache_path)
+bs_warn_untrusted_cache(const char *cache_path)
 {
   int exception_tag = 0;
   VALUE saved_errinfo = rb_errinfo();
@@ -477,8 +477,8 @@ bs_cache_path(VALUE cachedir_v, VALUE namespace_v, VALUE key_v, char (* cache_pa
     rb_raise(rb_eArgError, "cachedir too long");
   }
 
-  const char * cachedir = RSTRING_PTR(cachedir_v);
-  const char * namespace = NIL_P(namespace_v) ? "" : RSTRING_PTR(namespace_v);
+  const char *cachedir = RSTRING_PTR(cachedir_v);
+  const char *namespace = NIL_P(namespace_v) ? "" : RSTRING_PTR(namespace_v);
 
   uint64_t hash = fnv1a_64_str(key_v);
   uint8_t first_byte = (hash >> (64 - 8));
@@ -540,7 +540,7 @@ resumable_write(int fd, const void *buf, size_t count)
   return total_written;
 }
 
-static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_key *old_key, int cache_fd, const char ** errno_provenance)
+static int update_cache_key(struct bs_cache_key *current_key, struct bs_cache_key *old_key, int cache_fd, const char **errno_provenance)
 {
   old_key->mtime = current_key->mtime;
   lseek(cache_fd, 0, SEEK_SET);
@@ -637,7 +637,7 @@ static int bs_open_noatime(const char *path, int flags) {
 }
 
 static int
-bs_fill_current_key(const struct stat * statbuf, struct bs_cache_key * key)
+bs_fill_current_key(const struct stat *statbuf, struct bs_cache_key *key)
 {
   // We're limited to file of 4GiB or less. Hopefully that's enough for everyone.
   if (statbuf->st_size > (uint32_t)-1) {
@@ -657,7 +657,7 @@ bs_fill_current_key(const struct stat * statbuf, struct bs_cache_key * key)
  * on a cache hit its contents are never needed.
  */
 static int
-stat_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance)
+stat_current_file(const char *path, struct bs_cache_key *key, struct stat *statbuf, const char **errno_provenance)
 {
   if (stat(path, statbuf) < 0) {
     *errno_provenance = "bs_fetch:stat_current_file:stat";
@@ -677,7 +677,7 @@ stat_current_file(const char * path, struct bs_cache_key * key, struct stat * st
  * was loaded.
  */
 static int
-open_current_file(const char * path, struct bs_cache_key * key, struct stat * statbuf, const char ** errno_provenance)
+open_current_file(const char *path, struct bs_cache_key *key, struct stat *statbuf, const char **errno_provenance)
 {
   int fd;
 
@@ -740,7 +740,7 @@ bs_test_euid_set(VALUE self, VALUE uid)
  */
 #ifndef _WIN32
 static bool
-bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat * source_stat)
+bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat *source_stat)
 {
   if (cache_owner == current_euid || cache_owner == 0) {
     return true;
@@ -760,7 +760,7 @@ bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat * source_stat)
 #endif
 
 static bool
-bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
+bs_trusted_owner_p(int cache_fd, const struct stat *source_stat)
 {
 #ifdef _WIN32
   return true;
@@ -784,7 +784,7 @@ bs_trusted_owner_p(int cache_fd, const struct stat * source_stat)
  *   - CACHE_STALE (-3)
  */
 static int
-bs_read_key(int fd, struct bs_cache_key * key)
+bs_read_key(int fd, struct bs_cache_key *key)
 {
   ssize_t nread = read(fd, key, KEY_SIZE);
   if (nread < 0)        return ERROR_WITH_ERRNO;
@@ -804,7 +804,7 @@ bs_read_key(int fd, struct bs_cache_key * key)
  *   - ERROR_WITH_ERRNO (-1, errno is set)
  */
 static int
-open_cache_file(const char * path, struct bs_cache_key * key, const struct stat * source_stat, const char ** errno_provenance)
+open_cache_file(const char *path, struct bs_cache_key *key, const struct stat *source_stat, const char **errno_provenance)
 {
   int fd, res;
 
@@ -854,7 +854,7 @@ open_cache_file(const char * path, struct bs_cache_key * key, const struct stat 
  */
 #ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
 struct iseq_load_data {
-  const char * buffer;
+  const char *buffer;
   size_t size;
   VALUE path;
   bool resolve_realpath;
@@ -880,7 +880,7 @@ bs_realpath(VALUE path)
 static VALUE
 try_iseq_load_from_binary(VALUE arg)
 {
-  struct iseq_load_data * data = (struct iseq_load_data *)arg;
+  struct iseq_load_data *data = (struct iseq_load_data *)arg;
   VALUE realpath = data->resolve_realpath ? bs_realpath(data->path) : data->path;
   return rb_iseq_load_from_binary(data->buffer, data->size, data->path, realpath);
 }
@@ -890,7 +890,7 @@ try_iseq_load_from_binary(VALUE arg)
 
 /* Reused across fetches during boot, released by Bootsnap.unload_cache!.
  * Larger payloads, or a re-entrant fetch, get their own allocation. */
-static char * iseq_buffer = NULL;
+static char *iseq_buffer = NULL;
 static size_t iseq_buffer_capa = 0;
 static bool iseq_buffer_in_use = false;
 
@@ -917,7 +917,7 @@ iseq_buffer_acquire(size_t size)
 }
 
 static void
-iseq_buffer_release(char * buffer, size_t size)
+iseq_buffer_release(char *buffer, size_t size)
 {
   if (buffer == iseq_buffer) {
     iseq_buffer_in_use = false;
@@ -942,9 +942,9 @@ bs_release_iseq_buffer(VALUE self)
 
 #ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
 static int
-fetch_cached_iseq(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance)
+fetch_cached_iseq(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE *output_data, int *exception_tag, const char **errno_provenance)
 {
-  char * buffer = iseq_buffer_acquire(data_size);
+  char *buffer = iseq_buffer_acquire(data_size);
   ssize_t nread = read(fd, buffer, data_size);
   if (nread < 0) {
     int err = errno;
@@ -987,7 +987,7 @@ fetch_cached_iseq(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * 
 #endif
 
 static int
-fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * output_data, int * exception_tag, const char ** errno_provenance, bool direct_iseq)
+fetch_cached_data(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE *output_data, int *exception_tag, const char **errno_provenance, bool direct_iseq)
 {
   ssize_t nread;
   int ret;
@@ -1036,12 +1036,12 @@ done:
  * given /a/b/c, creates /a and /a/b.
  */
 static int
-mkpath(char * file_path, mode_t mode)
+mkpath(char *file_path, mode_t mode)
 {
   /* It would likely be more efficient to count back until we
    * find a component that *does* exist, but this will only run
    * at most 256 times, so it seems not worthwhile to change. */
-  char * p;
+  char *p;
   for (p = strchr(file_path + 1, '/'); p; p = strchr(p + 1, '/')) {
     *p = '\0';
     #ifdef _WIN32
@@ -1076,10 +1076,10 @@ bs_fchmod(int fd, const char *path, mode_t mode)
  * path.
  */
 static int
-atomic_write_cache_file(char * path, struct bs_cache_key * key, VALUE data, const char ** errno_provenance)
+atomic_write_cache_file(char *path, struct bs_cache_key *key, VALUE data, const char **errno_provenance)
 {
   char template[MAX_CACHEPATH_SIZE + 20];
-  char * tmp_path;
+  char *tmp_path;
   int fd, ret, attempt;
   ssize_t nwrite;
 
@@ -1149,7 +1149,7 @@ atomic_write_cache_file(char * path, struct bs_cache_key * key, VALUE data, cons
 /* Read contents from an fd, whose contents are asserted to be +size+ bytes
  * long, returning a Ruby string on success and Qfalse on failure */
 static VALUE
-bs_read_contents(int fd, size_t size, const char ** errno_provenance)
+bs_read_contents(int fd, size_t size, const char **errno_provenance)
 {
   VALUE contents;
   ssize_t nread;
@@ -1171,7 +1171,7 @@ bs_read_contents(int fd, size_t size, const char ** errno_provenance)
  * describes the contents we read.
  */
 static VALUE
-bs_read_current_contents(const char * path, int * current_fd, struct bs_cache_key * current_key, const char ** errno_provenance)
+bs_read_current_contents(const char *path, int *current_fd, struct bs_cache_key *current_key, const char **errno_provenance)
 {
   if (*current_fd < 0) {
     struct stat statbuf;
@@ -1226,13 +1226,13 @@ bs_read_current_contents(const char * path, int * current_fd, struct bs_cache_ke
  *   - Return storage_to_output(storage_data)
  */
 static VALUE
-bs_fetch(char * path, VALUE path_v, char * cache_path, VALUE handler, VALUE args, bool direct_iseq)
+bs_fetch(char *path, VALUE path_v, char *cache_path, VALUE handler, VALUE args, bool direct_iseq)
 {
   struct bs_cache_key cached_key, current_key;
   struct stat current_stat;
   int cache_fd = -1, current_fd = -1;
   int res, valid_cache = 0, exception_tag = 0;
-  const char * errno_provenance = NULL;
+  const char *errno_provenance = NULL;
 
   VALUE status = Qfalse;
   VALUE input_data = Qfalse;   /* data read from source file, e.g. YAML or ruby source */
@@ -1416,7 +1416,7 @@ invalid_type_storage_data:
 }
 
 static VALUE
-bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler)
+bs_precompile(char *path, VALUE path_v, char *cache_path, VALUE handler)
 {
   if (readonly) {
     return Qfalse;
@@ -1426,7 +1426,7 @@ bs_precompile(char * path, VALUE path_v, char * cache_path, VALUE handler)
   struct stat current_stat;
   int cache_fd = -1, current_fd = -1;
   int res, valid_cache = 0, exception_tag = 0;
-  const char * errno_provenance = NULL;
+  const char *errno_provenance = NULL;
 
   VALUE input_data = Qfalse;   /* data read from source file, e.g. YAML or ruby source */
   VALUE storage_data; /* compiled data, e.g. msgpack / binary iseq */
@@ -1549,12 +1549,12 @@ struct i2s_data {
 static VALUE
 try_storage_to_output(VALUE arg)
 {
-  struct s2o_data * data = (struct s2o_data *)arg;
+  struct s2o_data *data = (struct s2o_data *)arg;
   return rb_funcall(data->handler, id_storage_to_output, 2, data->storage_data, data->args);
 }
 
 static int
-bs_storage_to_output(VALUE handler, VALUE args, VALUE storage_data, VALUE * output_data)
+bs_storage_to_output(VALUE handler, VALUE args, VALUE storage_data, VALUE *output_data)
 {
   int state;
   struct s2o_data s2o_data = {
@@ -1567,7 +1567,7 @@ bs_storage_to_output(VALUE handler, VALUE args, VALUE storage_data, VALUE * outp
 }
 
 static void
-bs_input_to_output(VALUE handler, VALUE args, VALUE input_data, VALUE path_v, VALUE * output_data, int * exception_tag)
+bs_input_to_output(VALUE handler, VALUE args, VALUE input_data, VALUE path_v, VALUE *output_data, int *exception_tag)
 {
   struct i2o_data i2o_data = {
     .handler    = handler,
@@ -1581,19 +1581,19 @@ bs_input_to_output(VALUE handler, VALUE args, VALUE input_data, VALUE path_v, VA
 static VALUE
 prot_input_to_output(VALUE arg)
 {
-  struct i2o_data * data = (struct i2o_data *)arg;
+  struct i2o_data *data = (struct i2o_data *)arg;
   return rb_funcall(data->handler, id_input_to_output, 3, data->input_data, data->pathval, data->args);
 }
 
 static VALUE
 try_input_to_storage(VALUE arg)
 {
-  struct i2s_data * data = (struct i2s_data *)arg;
+  struct i2s_data *data = (struct i2s_data *)arg;
   return rb_funcall(data->handler, id_input_to_storage, 2, data->input_data, data->pathval);
 }
 
 static int
-bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE * storage_data)
+bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, VALUE *storage_data)
 {
   if (readonly) {
     *storage_data = rb_cBootsnap_CompileCache_UNCOMPILABLE;

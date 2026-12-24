@@ -123,14 +123,20 @@ module GenericNativeFetchHelper
     super
     native = Bootsnap::CompileCache::Native
     @original_fetch_iseq = native.method(:fetch_iseq)
-    native.define_singleton_method(:fetch_iseq, native.method(:fetch))
+    replace_fetch_iseq(native.method(:fetch))
   end
 
   def teardown
-    if @original_fetch_iseq
-      Bootsnap::CompileCache::Native.define_singleton_method(:fetch_iseq, @original_fetch_iseq)
-    end
+    replace_fetch_iseq(@original_fetch_iseq) if @original_fetch_iseq
     super
+  end
+
+  private
+
+  def replace_fetch_iseq(method)
+    native = Bootsnap::CompileCache::Native
+    native.singleton_class.remove_method(:fetch_iseq)
+    native.define_singleton_method(:fetch_iseq, method)
   end
 end
 
@@ -157,6 +163,8 @@ module TmpdirHelper
 
   def teardown
     super
+    return unless @tmp_dir # setup was skipped before reaching TmpdirHelper
+
     Dir.chdir(@prev_dir)
     FileUtils.remove_entry(@tmp_dir)
 

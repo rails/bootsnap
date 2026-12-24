@@ -9,7 +9,8 @@ module Bootsnap
 
     Error = Class.new(StandardError)
 
-    def self.setup(cache_dir:, iseq:, yaml:, json: (json_unset = true), readonly: false, revalidation: false)
+    def self.setup(cache_dir:, iseq:, yaml:, json: (json_unset = true), readonly: false, revalidation: false,
+                   development_mode: true)
       unless json_unset
         warn("Bootsnap::CompileCache.setup `json` argument is deprecated and has no effect")
       end
@@ -36,6 +37,11 @@ module Bootsnap
       if supported? && defined?(Bootsnap::CompileCache::Native)
         Bootsnap::CompileCache::Native.readonly = readonly
         Bootsnap::CompileCache::Native.revalidation = revalidation
+      end
+
+      if supported? && ((iseq && ISeq.supported?) || (yaml && defined?(YAML) && YAML.supported?))
+        require_relative "compile_cache/archives"
+        Archives.setup(development_mode: development_mode, readonly: readonly)
       end
     end
 

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "bootsnap/bootsnap"
+require "bootsnap/compile_cache/archives"
 
 module Bootsnap
   module CompileCache
@@ -103,7 +104,26 @@ module Bootsnap
         end
 
         def fetch(abspath, handler, kwargs)
+          if Archives.enabled?
+            output = Archives.fetch(abspath, cache_dir, nil, handler, kwargs, self, relocatable: true)
+            return output unless output.nil?
+          end
+
           CompileCache::Native.fetch(cache_dir, nil, abspath, Bootsnap.normalize_path(abspath), handler, kwargs)
+        end
+
+        # Entries are built by trying a safe load then an unsafe one, so they suit both.
+        def build_archive(archive, _handler)
+          archive.build(Archives.files(archive, "**/*.{yml,yaml}"), self)
+        end
+
+        # Rebuilds the archive rooted at `root` from `paths`. Files that belong to another
+        # archive get a per-file entry.
+        def precompile_archive(root, paths)
+          return unless supported_internal_encoding?
+
+          Archives.precompile(root, paths.map(&:to_s), cache_dir, nil, self, relocatable: true)
+            .each { |abspath| precompile(abspath) }
         end
 
         def precompile(path)

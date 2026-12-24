@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "bootsnap/bootsnap"
+require "bootsnap/compile_cache/archives"
 
 module Bootsnap
   module CompileCache
@@ -168,6 +169,12 @@ module Bootsnap
           end
 
           if cache_dir
+            if Archives.enabled?
+              iseq = Archives.fetch(abspath, cache_dir, compiler.namespace, compiler, abspath, self,
+                                    relocatable: LOCATION_INDEPENDENT_ISEQ, direct_iseq: true)
+              return iseq if iseq
+            end
+
             Bootsnap::CompileCache::Native.fetch_iseq(
               cache_dir,
               compiler.namespace,
@@ -178,6 +185,22 @@ module Bootsnap
             )
           else
             compiler.input_to_output(nil, abspath, nil)
+          end
+        end
+
+        RUBY_FILES = "**/{*.rb,*.rake,Rakefile}"
+
+        def self.build_archive(archive, compiler)
+          files = Archives.files(archive, RUBY_FILES).select { |abspath| compiler_for(abspath).equal?(compiler) }
+          archive.build(files, compiler)
+        end
+
+        # Rebuilds the archives rooted at `root` from `paths`. Files that belong to
+        # another archive get a per-file entry.
+        def self.precompile_archive(root, paths)
+          paths.map(&:to_s).group_by { |abspath| compiler_for(abspath) }.each do |compiler, abspaths|
+            Archives.precompile(root, abspaths, cache_dir, compiler.namespace, compiler,
+                                relocatable: LOCATION_INDEPENDENT_ISEQ).each { |abspath| precompile(abspath) }
           end
         end
 

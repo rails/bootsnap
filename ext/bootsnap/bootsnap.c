@@ -42,6 +42,15 @@
 #define bs_rename(from, to) rename(from, to)
 #endif
 
+/* rb_len_t was introduced in Ruby 4.1. */
+#ifndef HAVE_TYPE_RB_LEN_T
+typedef long rb_len_t;
+#endif
+
+#ifndef HAVE_RB_HASH_NEW_CAPA
+#define rb_hash_new_capa(capa) rb_hash_new()
+#endif
+
 #ifndef HAVE_RUBY_XFREE_SIZED
 #define ruby_xfree_sized(ptr, size) ruby_xfree(ptr)
 #endif
@@ -132,6 +141,7 @@ static VALUE bs_rb_fetch(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE 
 static VALUE bs_rb_fetch_iseq(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler, VALUE args);
 static VALUE bs_release_iseq_buffer(VALUE self);
 static VALUE bs_rb_precompile(VALUE self, VALUE cachedir_v, VALUE namespace_v, VALUE path_v, VALUE key_v, VALUE handler);
+static void bs_archives_init(VALUE compile_cache, VALUE native);
 
 /* Helpers */
 enum cache_status {
@@ -342,6 +352,7 @@ Init_bootsnap(void)
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "release_iseq_buffer", bs_release_iseq_buffer, 0);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "precompile", bs_rb_precompile, 5);
   rb_define_module_function(rb_mBootsnap_CompileCache_Native, "compile_option=", bs_compile_option_set, 1);
+  bs_archives_init(rb_mBootsnap_CompileCache, rb_mBootsnap_CompileCache_Native);
 
 #ifndef _WIN32
   current_euid = geteuid();
@@ -1611,4 +1622,750 @@ bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, 
     *storage_data = rb_protect(try_input_to_storage, (VALUE)&i2s_data, &state);
     return state;
   }
+}
+
+/* Archives pack the cache entries of a gem (or of the app) in one file. Only the
+ * directory (header, index and paths) of the most recently used ones is mapped, or
+ * read on Windows, and entries are read on demand, so that memory usage stays low. */
+#ifdef _WIN32
+/* Like rename, Ruby only maps open, close, etc. to its win32 layer for its own sources.
+ * Unlike the C runtime, it can open with FILE_SHARE_DELETE, so that other processes can
+ * replace an archive this one has open. */
+#define bs_archive_open(path) rb_w32_uopen(path, O_RDONLY | O_BINARY | O_SHARE_DELETE)
+#define bs_archive_close_fd(fd) rb_w32_close(fd)
+#else
+#include <sys/mman.h>
+#define bs_archive_open(path) open(path, O_RDONLY | O_CLOEXEC)
+#define bs_archive_close_fd(fd) close(fd)
+#endif
+
+#define ARCHIVE_RECENT 8
+
+struct bs_archive_header {
+  uint32_t version;
+  uint32_t count;
+  uint64_t entries_offset;
+  uint64_t size;
+};
+STATIC_ASSERT(sizeof(struct bs_archive_header) == 24);
+
+struct bs_archive_index_entry {
+  uint64_t hash;
+  uint64_t entry_offset;
+  uint64_t entry_size;
+  uint32_t path_offset;
+  uint32_t path_len;
+};
+STATIC_ASSERT(sizeof(struct bs_archive_index_entry) == 32);
+
+struct bs_archive {
+  VALUE path;
+  /* Length of the root directory and its trailing slash, stripped from source paths. */
+  rb_len_t prefix_len;
+  int fd;
+  char *directory;
+  size_t directory_size;
+  uint64_t size;
+#ifndef _WIN32
+  uid_t owner;
+#endif
+  bool missing;
+  /* Some entries were found fresh only after comparing their contents, so a
+   * rebuild would record their new mtime. */
+  bool revalidated;
+};
+
+/* RUBY_TYPED_EMBEDDABLE is an enum constant, so it is detected by extconf.rb. */
+#ifdef HAVE_CONST_RUBY_TYPED_EMBEDDABLE
+#define BS_ARCHIVE_EMBEDDED 1
+#else
+#define BS_ARCHIVE_EMBEDDED 0
+#define RUBY_TYPED_EMBEDDABLE 0
+#endif
+/* Since Ruby 4.1, a type with its own dfree is only embedded if that dfree is
+ * thread-safe, which ours is as it only releases what the archive owns. */
+#ifndef RUBY_TYPED_THREAD_SAFE_FREE
+#define RUBY_TYPED_THREAD_SAFE_FREE 0
+#endif
+
+static VALUE rb_cArchive;
+/* The most recently used archives, most recent first. Only these
+ * keep their directory mapped and their file open. */
+static VALUE recent_archives;
+
+/* Releases the directory and closes the file. */
+static void
+bs_archive_close(struct bs_archive *archive)
+{
+  if (archive->directory) {
+#ifdef _WIN32
+    ruby_xfree(archive->directory);
+#else
+    munmap(archive->directory, archive->directory_size);
+#endif
+    archive->directory = NULL;
+    archive->directory_size = 0;
+  }
+  if (archive->fd >= 0) {
+    bs_archive_close_fd(archive->fd);
+    archive->fd = -1;
+  }
+}
+
+static bool
+bs_archive_pread(int fd, void *buffer, size_t size, uint64_t offset)
+{
+#ifdef _WIN32
+  /* rb_w32_pread needs Ruby 3.3. Each archive has its own fd, so moving its offset is safe. */
+  if (rb_w32_lseek(fd, offset, SEEK_SET) < 0) return false;
+  return rb_w32_read(fd, buffer, size) == (ssize_t)size;
+#else
+  return pread(fd, buffer, size, offset) == (ssize_t)size;
+#endif
+}
+
+static bool
+bs_archive_trusted_p(const struct bs_archive *archive, const struct stat *source_stat)
+{
+#ifdef _WIN32
+  return true;
+#else
+  return bs_trusted_cache_owner_p(archive->owner, source_stat);
+#endif
+}
+
+static void
+bs_archive_mark(void *ptr)
+{
+  struct bs_archive *archive = ptr;
+  rb_gc_mark_movable(archive->path);
+}
+
+static void
+bs_archive_free(void *ptr)
+{
+  struct bs_archive *archive = ptr;
+  bs_archive_close(archive);
+#if !BS_ARCHIVE_EMBEDDED
+  ruby_xfree(archive);
+#endif
+}
+
+static size_t
+bs_archive_memsize(const void *ptr)
+{
+  return BS_ARCHIVE_EMBEDDED ? 0 : sizeof(struct bs_archive);
+}
+
+static void
+bs_archive_compact(void *ptr)
+{
+  struct bs_archive *archive = ptr;
+  archive->path = rb_gc_location(archive->path);
+}
+
+static const rb_data_type_t bs_archive_type = {
+  .wrap_struct_name = "Bootsnap::CompileCache::Archive",
+  .function = {
+    .dmark = bs_archive_mark,
+    .dfree = bs_archive_free,
+    .dsize = bs_archive_memsize,
+    .dcompact = bs_archive_compact,
+  },
+  .flags = RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE,
+};
+
+static VALUE
+bs_archive_alloc(VALUE klass)
+{
+  struct bs_archive *archive;
+  VALUE self = TypedData_Make_Struct(klass, struct bs_archive, &bs_archive_type, archive);
+  archive->fd = -1;
+  return self;
+}
+
+static struct bs_archive *
+bs_archive_get(VALUE self)
+{
+  struct bs_archive *archive;
+  TypedData_Get_Struct(self, struct bs_archive, &bs_archive_type, archive);
+  if (!RTEST(archive->path)) rb_raise(rb_eArgError, "uninitialized archive");
+  return archive;
+}
+
+/* Private, called once by Archive#initialize. */
+static VALUE
+bs_archive_setup(VALUE self, VALUE path_v, VALUE root_v)
+{
+  struct bs_archive *archive;
+  TypedData_Get_Struct(self, struct bs_archive, &bs_archive_type, archive);
+  if (RTEST(archive->path)) rb_raise(rb_eArgError, "already initialized");
+  Check_Type(root_v, T_STRING);
+  RB_OBJ_WRITE(self, &archive->path, rb_str_new_frozen(rb_get_path(path_v)));
+  archive->prefix_len = RSTRING_LEN(root_v) + 1;
+  return Qnil;
+}
+
+static void
+bs_archive_forget_recent(VALUE self)
+{
+  rb_len_t len = RARRAY_LEN(recent_archives);
+  for (rb_len_t index = 0; index < len; index++) {
+    if (RARRAY_AREF(recent_archives, index) == self) {
+      rb_ary_delete_at(recent_archives, index);
+      return;
+    }
+  }
+}
+
+/* Moves the archive to the front of the recently used list. The archive that
+ * falls off the end is unmapped and closed, which bounds what is kept open. */
+static void
+bs_archive_touch(VALUE self)
+{
+  if (RARRAY_LEN(recent_archives) > 0 && RARRAY_AREF(recent_archives, 0) == self) return;
+
+  bs_archive_forget_recent(self);
+  rb_ary_unshift(recent_archives, self);
+  if (RARRAY_LEN(recent_archives) > ARCHIVE_RECENT) {
+    bs_archive_close(bs_archive_get(rb_ary_pop(recent_archives)));
+  }
+}
+
+static bool
+bs_archive_header_valid_p(const struct bs_archive_header *header, uint64_t size)
+{
+  if (header->version != bootsnap_cache_version) return false;
+  if (header->size != size || header->entries_offset > size) return false;
+
+  uint64_t strings_offset = sizeof(struct bs_archive_header) + (uint64_t)header->count * sizeof(struct bs_archive_index_entry);
+  return strings_offset <= header->entries_offset;
+}
+
+static const struct bs_archive_header *
+bs_archive_header(const struct bs_archive *archive)
+{
+  return (const struct bs_archive_header *)archive->directory;
+}
+
+static const struct bs_archive_index_entry *
+bs_archive_index(const struct bs_archive *archive)
+{
+  return (const struct bs_archive_index_entry *)(archive->directory + sizeof(struct bs_archive_header));
+}
+
+static const char *
+bs_archive_strings(const struct bs_archive *archive)
+{
+  return (const char *)(bs_archive_index(archive) + bs_archive_header(archive)->count);
+}
+
+/* Forgets the mapping and what was revalidated. A `missing` archive isn't opened
+ * again until it is invalidated. */
+static bool
+bs_archive_reset(VALUE self, struct bs_archive *archive, bool missing)
+{
+  bs_archive_close(archive);
+  bs_archive_forget_recent(self);
+  archive->missing = missing;
+  archive->revalidated = false;
+  return false;
+}
+
+static bool
+bs_archive_map(VALUE self, struct bs_archive *archive)
+{
+  if (archive->directory) return true;
+  if (archive->missing) return false;
+
+  if (archive->fd < 0) {
+    archive->fd = bs_archive_open(RSTRING_PTR(archive->path));
+    if (archive->fd < 0) return bs_archive_reset(self, archive, true);
+  }
+
+  struct stat statbuf;
+  struct bs_archive_header header;
+  if (fstat(archive->fd, &statbuf) != 0 || !bs_archive_pread(archive->fd, &header, sizeof(header), 0) ||
+      !bs_archive_header_valid_p(&header, (uint64_t)statbuf.st_size)) {
+    return bs_archive_reset(self, archive, true);
+  }
+
+#ifdef _WIN32
+  char *directory = ruby_xmalloc(header.entries_offset);
+  if (!bs_archive_pread(archive->fd, directory, header.entries_offset, 0)) {
+    ruby_xfree(directory);
+    return bs_archive_reset(self, archive, true);
+  }
+#else
+  void *directory = mmap(NULL, header.entries_offset, PROT_READ, MAP_SHARED, archive->fd, 0);
+  if (directory == MAP_FAILED) return bs_archive_reset(self, archive, true);
+  archive->owner = statbuf.st_uid;
+#endif
+
+  archive->directory = directory;
+  archive->directory_size = header.entries_offset;
+  archive->size = header.size;
+  return true;
+}
+
+static const struct bs_archive_index_entry *
+bs_archive_lookup(const struct bs_archive *archive, const char *rel, size_t rel_len)
+{
+  uint32_t count = bs_archive_header(archive)->count;
+  const struct bs_archive_index_entry *index = bs_archive_index(archive);
+  const char *strings = bs_archive_strings(archive);
+
+  uint64_t hash = fnv1a_64_iter(fnv1a_64_offset_basis, (const unsigned char *)rel, rel_len);
+  uint32_t low = 0, high = count;
+  while (low < high) {
+    uint32_t mid = low + (high - low) / 2;
+    if (index[mid].hash < hash) low = mid + 1;
+    else high = mid;
+  }
+
+  for (; low < count && index[low].hash == hash; low++) {
+    if (index[low].path_len == rel_len && memcmp(strings + index[low].path_offset, rel, rel_len) == 0) {
+      return &index[low];
+    }
+  }
+  return NULL;
+}
+
+/* Maps the archive and finds the entry for `path`, a file under its root. */
+static const struct bs_archive_index_entry *
+bs_archive_find(VALUE self, struct bs_archive *archive, VALUE path_v, struct bs_cache_key *current_key, struct stat *current_stat)
+{
+  if (RSTRING_LEN(path_v) <= archive->prefix_len) return NULL;
+  if (!bs_archive_map(self, archive)) return NULL;
+  bs_archive_touch(self);
+
+  const char *errno_provenance = NULL;
+  if (stat_current_file(RSTRING_PTR(path_v), current_key, current_stat, &errno_provenance) < 0) return NULL;
+  return bs_archive_lookup(archive, RSTRING_PTR(path_v) + archive->prefix_len, RSTRING_LEN(path_v) - archive->prefix_len);
+}
+
+/* Archives replace the per-file entries, so a stale entry is revalidated here
+ * rather than through them. */
+static bool
+bs_archive_key_valid(const char *path, struct bs_cache_key *current_key, struct bs_cache_key *cached_key, bool *revalidated)
+{
+  switch (cache_key_equal_fast_path(current_key, cached_key)) {
+  case hit:
+    return true;
+  case stale: {
+    int fd = -1;
+    const char *errno_provenance = NULL;
+    VALUE input_data = bs_read_current_contents(path, &fd, current_key, &errno_provenance);
+    if (fd >= 0) close(fd);
+    if (input_data == Qfalse) return false;
+    *revalidated = cache_key_equal_slow_path(current_key, cached_key, input_data);
+    RB_GC_GUARD(input_data);
+    return *revalidated;
+  }
+  default:
+    return false;
+  }
+}
+
+/* Reads the whole entry into `buffer`, and returns whether its cache key is up to date. */
+static bool
+bs_archive_read_valid_entry(const struct bs_archive *archive, const struct bs_archive_index_entry *entry, const char *path, struct bs_cache_key *current_key, char *buffer, bool *revalidated)
+{
+  if (!bs_archive_pread(archive->fd, buffer, entry->entry_size, entry->entry_offset)) return false;
+
+  struct bs_cache_key cached_key;
+  memcpy(&cached_key, buffer, KEY_SIZE);
+  if (cached_key.data_size != entry->entry_size - KEY_SIZE) return false;
+  return bs_archive_key_valid(path, current_key, &cached_key, revalidated);
+}
+
+/* Loads the entry for `path` when the archive holds an up to date one, otherwise
+ * returns nil. Returns UNCOMPILABLE when the entry records that the file can't be
+ * cached, or when the handler can't use it. */
+static VALUE
+bs_archive_fetch(VALUE self, VALUE path_v, VALUE handler, VALUE args, VALUE direct_iseq_v)
+{
+  FilePathValue(path_v);
+
+  struct bs_archive *archive = bs_archive_get(self);
+  const char *path = RSTRING_PTR(path_v);
+  struct bs_cache_key current_key;
+  struct stat current_stat;
+  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat);
+  if (!entry) return Qnil;
+  if (!bs_archive_trusted_p(archive, &current_stat)) {
+    bs_instrumentation(sym_untrusted, path_v);
+    int exception_tag = bs_warn_untrusted_cache(RSTRING_PTR(archive->path));
+    if (exception_tag) rb_jump_tag(exception_tag);
+    return Qnil;
+  }
+
+  /* Handlers run Ruby code that may unmap the archive, so `entry` isn't used after. */
+  size_t entry_size = entry->entry_size;
+  size_t data_size = entry_size - KEY_SIZE;
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+  bool direct_iseq = RTEST(direct_iseq_v);
+#else
+  bool direct_iseq = false;
+#endif
+  VALUE storage_data = Qnil;
+  char *buffer = NULL;
+  if (direct_iseq) {
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+    buffer = iseq_buffer_acquire(entry_size);
+#endif
+  } else {
+    storage_data = rb_str_buf_new(entry_size);
+    buffer = RSTRING_PTR(storage_data);
+  }
+
+  VALUE output_data = Qnil;
+  int exception_tag = 0;
+  bool revalidated = false;
+  if (bs_archive_read_valid_entry(archive, entry, path, &current_key, buffer, &revalidated)) {
+    if (data_size == 0) {
+      output_data = rb_cBootsnap_CompileCache_UNCOMPILABLE;
+    } else if (direct_iseq) {
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+      struct iseq_load_data load_data = {
+        .buffer = buffer + KEY_SIZE,
+        .size = data_size - 1,
+        .path = args,
+        .resolve_realpath = buffer[entry_size - 1] != 0,
+      };
+      output_data = rb_protect(try_iseq_load_from_binary, (VALUE)&load_data, &exception_tag);
+      if (exception_tag && rb_obj_is_kind_of(rb_errinfo(), rb_eRuntimeError)) {
+        rb_set_errinfo(Qnil);
+        exception_tag = 0;
+        output_data = Qnil;
+      }
+#endif
+    } else {
+      memmove(buffer, buffer + KEY_SIZE, data_size);
+      rb_str_set_len(storage_data, data_size);
+      exception_tag = bs_storage_to_output(handler, args, storage_data, &output_data);
+      /* The handler deems the entry stale, e.g. an unsafe YAML entry loaded safely. */
+      if (!exception_tag && NIL_P(output_data)) output_data = rb_cBootsnap_CompileCache_UNCOMPILABLE;
+    }
+  }
+#ifdef HAVE_RB_ISEQ_LOAD_FROM_BINARY
+  if (direct_iseq) iseq_buffer_release(buffer, entry_size);
+#endif
+
+  if (exception_tag) rb_jump_tag(exception_tag);
+  if (!NIL_P(output_data)) {
+    if (revalidated) {
+      archive->revalidated = true;
+      bs_instrumentation(sym_revalidated, path_v);
+    } else {
+      bs_instrumentation(sym_hit, path_v);
+    }
+  }
+  /* `archive` may be embedded in `self`, so it must not move while handlers run. */
+  RB_GC_GUARD(self);
+  RB_GC_GUARD(storage_data);
+  return output_data;
+}
+
+/* The entry for `path` if the archive holds an up to date one, with the current mtime
+ * of its source if it had to be revalidated, otherwise nil. */
+static VALUE
+bs_archive_fresh_entry(VALUE self, VALUE path_v)
+{
+  FilePathValue(path_v);
+
+  struct bs_archive *archive = bs_archive_get(self);
+  const char *path = RSTRING_PTR(path_v);
+  struct bs_cache_key current_key;
+  struct stat current_stat;
+  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat);
+  if (!entry || !bs_archive_trusted_p(archive, &current_stat)) return Qnil;
+
+  size_t entry_size = entry->entry_size;
+  VALUE entry_v = rb_str_buf_new(entry_size);
+  char *buffer = RSTRING_PTR(entry_v);
+  bool revalidated = false;
+  if (!bs_archive_read_valid_entry(archive, entry, path, &current_key, buffer, &revalidated)) return Qnil;
+  if (revalidated) {
+    struct bs_cache_key key;
+    memcpy(&key, buffer, KEY_SIZE);
+    key.mtime = current_key.mtime;
+    memcpy(buffer, &key, KEY_SIZE);
+    archive->revalidated = true;
+  }
+  rb_str_set_len(entry_v, entry_size);
+  RB_GC_GUARD(self);
+  return entry_v;
+}
+
+static VALUE
+bs_archive_entry_count(VALUE self)
+{
+  struct bs_archive *archive = bs_archive_get(self);
+  if (!bs_archive_map(self, archive)) return INT2FIX(0);
+  bs_archive_touch(self);
+  return UINT2NUM(bs_archive_header(archive)->count);
+}
+
+/* The entries of the archive by relative path, each a cache key followed by its data. */
+static VALUE
+bs_archive_entries(VALUE self)
+{
+  struct bs_archive *archive = bs_archive_get(self);
+  if (!bs_archive_map(self, archive)) return rb_hash_new();
+  bs_archive_touch(self);
+
+  VALUE entries = rb_hash_new_capa(bs_archive_header(archive)->count);
+  const struct bs_archive_index_entry *index = bs_archive_index(archive);
+  const char *strings = bs_archive_strings(archive);
+  for (uint32_t i = 0; i < bs_archive_header(archive)->count; i++) {
+    const struct bs_archive_index_entry *entry = &index[i];
+    VALUE rel_v = rb_enc_str_new(strings + entry->path_offset, entry->path_len, rb_filesystem_encoding());
+    VALUE data_v = rb_str_buf_new(entry->entry_size);
+    if (!bs_archive_pread(archive->fd, RSTRING_PTR(data_v), entry->entry_size, entry->entry_offset)) {
+      return rb_hash_new();
+    }
+    rb_str_set_len(data_v, entry->entry_size);
+    rb_hash_aset(entries, rel_v, data_v);
+  }
+  RB_GC_GUARD(self);
+  return entries;
+}
+
+struct bs_archive_write_entry {
+  const char *rel;
+  rb_len_t rel_len;
+  VALUE data;
+  uint64_t hash;
+};
+
+struct bs_archive_write_state {
+  struct bs_archive_write_entry *entries;
+  rb_len_t prefix_len;
+  size_t count;
+  uint64_t strings_size;
+  uint64_t data_size;
+};
+
+static int
+bs_archive_size_i(VALUE path_v, VALUE data_v, VALUE arg)
+{
+  struct bs_archive_write_state *state = (struct bs_archive_write_state *)arg;
+  Check_Type(path_v, T_STRING);
+  Check_Type(data_v, T_STRING);
+  if (RSTRING_LEN(path_v) <= state->prefix_len) rb_raise(rb_eArgError, "archive entries are keyed by paths under the archive root");
+  if (RSTRING_LEN(data_v) < KEY_SIZE) rb_raise(rb_eArgError, "archive entries start with a cache key");
+  state->strings_size += RSTRING_LEN(path_v) - state->prefix_len;
+  state->data_size += RSTRING_LEN(data_v);
+  return ST_CONTINUE;
+}
+
+static int
+bs_archive_collect_i(VALUE path_v, VALUE data_v, VALUE arg)
+{
+  struct bs_archive_write_state *state = (struct bs_archive_write_state *)arg;
+  struct bs_archive_write_entry *entry = &state->entries[state->count++];
+  entry->rel = RSTRING_PTR(path_v) + state->prefix_len;
+  entry->rel_len = RSTRING_LEN(path_v) - state->prefix_len;
+  entry->data = data_v;
+  entry->hash = fnv1a_64_iter(fnv1a_64_offset_basis, (const unsigned char *)entry->rel, entry->rel_len);
+  return ST_CONTINUE;
+}
+
+static int
+bs_archive_write_entry_cmp(const void *a, const void *b)
+{
+  uint64_t hash_a = ((const struct bs_archive_write_entry *)a)->hash;
+  uint64_t hash_b = ((const struct bs_archive_write_entry *)b)->hash;
+  return (hash_a > hash_b) - (hash_a < hash_b);
+}
+
+static bool
+bs_archive_write_file(char *tmp_path, const char *path, const char *buffer, size_t size)
+{
+  size_t tmp_path_len = strlen(tmp_path);
+  int fd = -1;
+  for (int attempt = 0; attempt < MAX_CREATE_TEMPFILE_ATTEMPT; attempt++) {
+    memcpy(tmp_path + tmp_path_len - 6, "XXXXXX", 6);
+    fd = mkstemp(tmp_path);
+    if (fd >= 0) break;
+    if (attempt == 0 && mkpath(tmp_path, 0775) < 0) return false;
+  }
+  if (fd < 0) return false;
+
+  bool written = bs_fchmod(fd, tmp_path, 0644 & ~current_umask) == 0 && resumable_write(fd, buffer, size) == (ssize_t)size;
+  if (close(fd) == 0 && written && bs_rename(tmp_path, path) == 0) return true;
+  unlink(tmp_path);
+  return false;
+}
+
+static VALUE bs_archive_invalidate(VALUE self);
+
+#ifdef _WIN32
+/* Windows can't replace a file this process still has open, even with FILE_SHARE_DELETE.
+ * Closed archives are mapped again on their next use. */
+static void
+bs_archive_release_path(struct bs_archive *archive)
+{
+  bs_archive_close(archive);
+  rb_len_t len = RARRAY_LEN(recent_archives);
+  for (rb_len_t index = 0; index < len; index++) {
+    struct bs_archive *other = bs_archive_get(RARRAY_AREF(recent_archives, index));
+    if (RTEST(rb_str_equal(other->path, archive->path))) bs_archive_close(other);
+  }
+}
+#endif
+
+/* Atomically replaces the archive with `entries`, a Hash of source path to entry
+ * (a cache key followed by its data). Returns whether it was written. */
+static VALUE
+bs_archive_write(VALUE self, VALUE entries_v)
+{
+  Check_Type(entries_v, T_HASH);
+  struct bs_archive *archive = bs_archive_get(self);
+
+  struct bs_archive_write_state state = {.prefix_len = archive->prefix_len};
+  rb_hash_foreach(entries_v, bs_archive_size_i, (VALUE)&state);
+  size_t count = RHASH_SIZE(entries_v);
+  if (state.strings_size > UINT32_MAX) return Qfalse;
+
+  uint64_t index_offset = sizeof(struct bs_archive_header);
+  uint64_t strings_offset = index_offset + count * sizeof(struct bs_archive_index_entry);
+  uint64_t entries_offset = strings_offset + state.strings_size;
+  uint64_t size = entries_offset + state.data_size;
+
+  VALUE tmp_path_v = rb_str_plus(archive->path, rb_str_new_cstr(".tmp.XXXXXX"));
+  VALUE buffer_v = rb_str_buf_new(size);
+  VALUE sorted_v;
+  state.entries = ALLOCV_N(struct bs_archive_write_entry, sorted_v, count);
+
+  /* Nothing is allocated from here on, so the collected strings can't be moved by GC. */
+  rb_hash_foreach(entries_v, bs_archive_collect_i, (VALUE)&state);
+  qsort(state.entries, count, sizeof(struct bs_archive_write_entry), bs_archive_write_entry_cmp);
+
+  char *buffer = RSTRING_PTR(buffer_v);
+  struct bs_archive_header header = {
+    .version = bootsnap_cache_version,
+    .count = (uint32_t)count,
+    .entries_offset = entries_offset,
+    .size = size,
+  };
+  memcpy(buffer, &header, sizeof(header));
+
+  uint32_t path_offset = 0;
+  uint64_t entry_offset = entries_offset;
+  for (size_t i = 0; i < count; i++) {
+    const struct bs_archive_write_entry *entry = &state.entries[i];
+    uint32_t path_len = (uint32_t)entry->rel_len;
+    uint64_t entry_size = RSTRING_LEN(entry->data);
+    struct bs_archive_index_entry index_entry = {
+      .hash = entry->hash,
+      .entry_offset = entry_offset,
+      .entry_size = entry_size,
+      .path_offset = path_offset,
+      .path_len = path_len,
+    };
+    memcpy(buffer + index_offset + i * sizeof(index_entry), &index_entry, sizeof(index_entry));
+    memcpy(buffer + strings_offset + path_offset, entry->rel, path_len);
+    memcpy(buffer + entry_offset, RSTRING_PTR(entry->data), entry_size);
+    path_offset += path_len;
+    entry_offset += entry_size;
+  }
+  ALLOCV_END(sorted_v);
+  rb_str_set_len(buffer_v, size);
+  RB_GC_GUARD(entries_v);
+
+#ifdef _WIN32
+  bs_archive_release_path(archive);
+#endif
+  if (!bs_archive_write_file(RSTRING_PTR(tmp_path_v), RSTRING_PTR(archive->path), buffer, size)) return Qfalse;
+  bs_archive_invalidate(self);
+  return Qtrue;
+}
+
+/* Compiles `path` into an archive entry (cache key followed by the data), or nil
+ * when it can't be read. Files that can't be cached get an entry without data, so
+ * that the archive isn't rebuilt every time they're loaded. */
+static VALUE
+bs_rb_compile_entry(VALUE self, VALUE path_v, VALUE handler)
+{
+  FilePathValue(path_v);
+
+  struct bs_cache_key key;
+  struct stat statbuf;
+  const char *errno_provenance = NULL;
+  int fd = open_current_file(RSTRING_PTR(path_v), &key, &statbuf, &errno_provenance);
+  if (fd < 0) return Qnil;
+  VALUE input_data = bs_read_contents(fd, key.size, &errno_provenance);
+  close(fd);
+  if (input_data == Qfalse) return Qnil;
+
+  VALUE storage_data;
+  if (bs_input_to_storage(handler, Qnil, input_data, path_v, &storage_data)) {
+    rb_set_errinfo(Qnil);
+    storage_data = Qnil;
+  }
+  rb_len_t data_size = RB_TYPE_P(storage_data, T_STRING) ? RSTRING_LEN(storage_data) : 0;
+
+  bs_cache_key_digest(&key, input_data);
+  key.data_size = (uint32_t)data_size;
+  VALUE entry = rb_str_buf_new(KEY_SIZE + data_size);
+  rb_str_cat(entry, (const char *)&key, KEY_SIZE);
+  if (data_size) rb_str_cat(entry, RSTRING_PTR(storage_data), data_size);
+  bs_instrumentation(sym_miss, path_v);
+  return entry;
+}
+
+static VALUE
+bs_rb_archive_hash(VALUE self, VALUE str)
+{
+  Check_Type(str, T_STRING);
+  return ULL2NUM(fnv1a_64_str(str));
+}
+
+/* Makes the archive be read again on next use. */
+static VALUE
+bs_archive_invalidate(VALUE self)
+{
+  bs_archive_reset(self, bs_archive_get(self), false);
+  return Qnil;
+}
+
+static VALUE
+bs_archive_revalidated_p(VALUE self)
+{
+  return bs_archive_get(self)->revalidated ? Qtrue : Qfalse;
+}
+
+static VALUE
+bs_archive_release_all(VALUE klass)
+{
+  rb_len_t len = RARRAY_LEN(recent_archives);
+  for (rb_len_t index = 0; index < len; index++) {
+    bs_archive_close(bs_archive_get(RARRAY_AREF(recent_archives, index)));
+  }
+  rb_ary_clear(recent_archives);
+  return Qnil;
+}
+
+static void
+bs_archives_init(VALUE compile_cache, VALUE native)
+{
+  recent_archives = rb_ary_new_capa(ARCHIVE_RECENT + 1);
+  rb_gc_register_mark_object(recent_archives);
+
+  rb_cArchive = rb_define_class_under(compile_cache, "Archive", rb_cObject);
+  rb_define_alloc_func(rb_cArchive, bs_archive_alloc);
+  rb_define_private_method(rb_cArchive, "setup", bs_archive_setup, 2);
+  rb_define_method(rb_cArchive, "fetch", bs_archive_fetch, 4);
+  rb_define_private_method(rb_cArchive, "fresh_entry", bs_archive_fresh_entry, 1);
+  rb_define_private_method(rb_cArchive, "entry_count", bs_archive_entry_count, 0);
+  rb_define_private_method(rb_cArchive, "entries", bs_archive_entries, 0);
+  rb_define_method(rb_cArchive, "write", bs_archive_write, 1);
+  rb_define_method(rb_cArchive, "invalidate", bs_archive_invalidate, 0);
+  rb_define_method(rb_cArchive, "revalidated?", bs_archive_revalidated_p, 0);
+  rb_define_singleton_method(rb_cArchive, "release_all", bs_archive_release_all, 0);
+
+  rb_define_module_function(native, "archive_hash", bs_rb_archive_hash, 1);
+  rb_define_module_function(native, "compile_entry", bs_rb_compile_entry, 2);
 }

@@ -166,6 +166,8 @@ module TmpdirHelper
     return unless @tmp_dir # setup was skipped before reaching TmpdirHelper
 
     Dir.chdir(@prev_dir)
+    # Windows can't remove files that are still open.
+    Bootsnap::CompileCache::Archive.release_all if defined?(Bootsnap::CompileCache::Archive)
     FileUtils.remove_entry(@tmp_dir)
 
     if Bootsnap::CompileCache.supported?

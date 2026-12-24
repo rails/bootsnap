@@ -105,6 +105,7 @@ module Bootsnap
         yaml: compile_cache_yaml,
         readonly: readonly,
         revalidation: revalidation,
+        development_mode: development_mode,
       )
 
       load_config(config_path)
@@ -142,6 +143,7 @@ module Bootsnap
     def unload_cache!
       LoadPathCache.unload!
       CompileCache::Native.release_iseq_buffer if defined?(CompileCache::Native)
+      CompileCache::Archives.release if defined?(CompileCache::Archives)
     end
 
     def default_setup

@@ -195,6 +195,15 @@ module Bootsnap
           archive.build(files, compiler)
         end
 
+        # Rebuilds the archives rooted at `root` from `paths`. Files that belong to
+        # another archive get a per-file entry.
+        def self.precompile_archive(root, paths)
+          paths.map(&:to_s).group_by { |abspath| compiler_for(abspath) }.each do |compiler, abspaths|
+            Archives.precompile(root, abspaths, cache_dir, compiler.namespace, compiler,
+                                relocatable: LOCATION_INDEPENDENT_ISEQ).each { |abspath| precompile(abspath) }
+          end
+        end
+
         def self.compiler_for(abspath)
           compiler_selector&.call(abspath) || default_compiler
         end

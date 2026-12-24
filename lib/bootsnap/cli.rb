@@ -39,9 +39,13 @@ module Bootsnap
 
         Bootsnap.app_root = app_root
         Bootsnap.load_config(ENV["BOOTSNAP_CONFIG"] || File.join(Bootsnap.app_root, "config", "bootsnap.rb"))
+        if (iseq || yaml) && defined?(CompileCache::Archives)
+          CompileCache::Archives.setup(development_mode: false, readonly: false, precompile: true)
+        end
 
         @work_pool = WorkerPool.create(size: jobs, jobs: {
           ruby: method(:precompile_ruby),
+          archive: method(:precompile_archive),
           yaml: method(:precompile_yaml),
         })
         @work_pool.spawn
@@ -114,13 +118,23 @@ module Bootsnap
     private
 
     def precompile_files(paths_and_excludes)
+      archive_dirs = {}
       paths_and_excludes.each do |load_paths, exclude|
         load_paths.each do |path|
           next if exclude&.match?(path)
 
-          list_ruby_files(path, exclude).each { |file| @work_pool.push(:ruby, file) } if iseq
-          list_yaml_files(path, exclude).each { |file| @work_pool.push(:yaml, file) } if yaml
+          if (root = defined?(CompileCache::Archives) && CompileCache::Archives.precompile_root(path))
+            (archive_dirs[root] ||= []) << [path, exclude]
+          else
+            list_ruby_files(path, exclude).each { |file| @work_pool.push(:ruby, file) } if iseq
+            list_yaml_files(path, exclude).each { |file| @work_pool.push(:yaml, file) } if yaml
+          end
         end
+      end
+
+      # A worker scans and compiles a whole archive, so start with the app, the largest.
+      archive_dirs.sort_by { |root, _| root == Bootsnap.app_root ? 0 : 1 }.each do |root, dirs|
+        @work_pool.push(:archive, root, dirs)
       end
     end
 
@@ -133,6 +147,19 @@ module Bootsnap
     def list_yaml_files(path, exclude)
       files = list_files(path, "**/*.{yml,yaml}").reject { |file| File.basename(file).start_with?(".") }
       exclude ? files.grep_v(exclude) : files
+    end
+
+    def precompile_archive(root, dirs)
+      if iseq
+        ruby_files = dirs.flat_map { |path, exclude| list_ruby_files(path, exclude) }.uniq
+        CompileCache::ISeq.precompile_archive(root, ruby_files)
+        $stderr.puts(ruby_files) if verbose
+      end
+      if yaml
+        yaml_files = dirs.flat_map { |path, exclude| list_yaml_files(path, exclude) }.uniq
+        CompileCache::YAML.precompile_archive(root, yaml_files)
+        $stderr.puts(yaml_files) if verbose
+      end
     end
 
     def precompile_yaml(*yaml_files)

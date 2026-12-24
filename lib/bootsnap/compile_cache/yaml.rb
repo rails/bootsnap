@@ -117,6 +117,15 @@ module Bootsnap
           archive.build(Archives.files(archive, "**/*.{yml,yaml}"), self)
         end
 
+        # Rebuilds the archive rooted at `root` from `paths`. Files that belong to another
+        # archive get a per-file entry.
+        def precompile_archive(root, paths)
+          return unless supported_internal_encoding?
+
+          Archives.precompile(root, paths.map(&:to_s), cache_dir, nil, self, relocatable: true)
+            .each { |abspath| precompile(abspath) }
+        end
+
         def precompile(path)
           return false unless CompileCache::YAML.supported_internal_encoding?
 

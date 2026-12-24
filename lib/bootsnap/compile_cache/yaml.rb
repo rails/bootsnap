@@ -95,17 +95,7 @@ module Bootsnap
             return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
           end
 
-          abspath = File.realpath(path)
-          cache_key = Bootsnap.normalize_path(abspath)
-
-          CompileCache::Native.fetch(
-            CompileCache::YAML.cache_dir,
-            nil,
-            abspath,
-            cache_key,
-            CompileCache::YAML::SafeLoad,
-            kwargs,
-          )
+          CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
         end
 
         ruby2_keywords :load_file if respond_to?(:ruby2_keywords, true)
@@ -120,17 +110,7 @@ module Bootsnap
             return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
           end
 
-          abspath = File.realpath(path)
-          cache_key = Bootsnap.normalize_path(abspath)
-
-          CompileCache::Native.fetch(
-            CompileCache::YAML.cache_dir,
-            nil,
-            abspath,
-            cache_key,
-            CompileCache::YAML::UnsafeLoad,
-            kwargs,
-          )
+          CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
         end
 
         ruby2_keywords :unsafe_load_file if respond_to?(:ruby2_keywords, true)
@@ -142,6 +122,10 @@ module Bootsnap
 
         def cache_dir=(cache_dir)
           @cache_dir = cache_dir.end_with?("/") ? "#{cache_dir}yaml" : "#{cache_dir}-yaml"
+        end
+
+        def fetch(abspath, handler, kwargs)
+          CompileCache::Native.fetch(cache_dir, nil, abspath, Bootsnap.normalize_path(abspath), handler, kwargs)
         end
 
         def precompile(path)

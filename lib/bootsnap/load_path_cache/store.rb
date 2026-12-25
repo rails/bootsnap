@@ -10,6 +10,16 @@ module Bootsnap
       VERSION_KEY = "__bootsnap_ruby_version__"
       CURRENT_VERSION = "#{VERSION}-#{RUBY_REVISION}-#{RUBY_PLATFORM}".freeze # rubocop:disable Style/RedundantFreeze
 
+      # Like the compile cache, don't block on a FIFO or follow a symlink. On Windows,
+      # File::NONBLOCK is the C runtime's write-only flag.
+      READ_FLAGS = if /mswin|mingw/.match?(RbConfig::CONFIG["host_os"])
+        File::RDONLY
+      else
+        %i[NONBLOCK NOFOLLOW].reduce(File::RDONLY) do |flags, name|
+          File.const_defined?(name) ? flags | File.const_get(name) : flags
+        end
+      end
+
       NestedTransactionError = Class.new(StandardError)
       SetOutsideTransactionNotAllowed = Class.new(StandardError)
 
@@ -72,10 +82,13 @@ module Bootsnap
 
       def load_data
         @data = begin
-          data = File.open(@store_path, binmode: true, encoding: Encoding::BINARY) do |io|
+          data = File.open(@store_path, READ_FLAGS, binmode: true, encoding: Encoding::BINARY) do |io|
+            stat = io.stat
+            next unless stat.file?
+
             # The cache decides which files `require` loads, so only trust it if it was
             # written by ourselves or root.
-            owner = io.stat.uid
+            owner = stat.uid
             unless owner == Process.euid || owner == 0
               Bootsnap._warn_untrusted_cache(@store_path)
               next
@@ -89,7 +102,7 @@ module Bootsnap
             default_data
           end
         # handle malformed data due to upgrade incompatibility
-        rescue Errno::ENOENT, MessagePack::MalformedFormatError, MessagePack::UnknownExtTypeError, EOFError
+        rescue SystemCallError, MessagePack::MalformedFormatError, MessagePack::UnknownExtTypeError, EOFError
           default_data
         rescue ArgumentError => error
           if error.message.include?("negative array size")

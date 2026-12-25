@@ -37,6 +37,20 @@
 #ifndef O_NOATIME
 #define O_NOATIME 0
 #endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
+
+/* Opening a FIFO would block, and a symlink could point to any file owned by a
+ * trusted user, so cache files are only read from regular files at their path. */
+#ifdef _WIN32
+#define BS_CACHE_OPEN_FLAGS 0
+#else
+#define BS_CACHE_OPEN_FLAGS (O_NONBLOCK | O_NOFOLLOW)
+#endif
 
 #ifdef _WIN32
 /* Ruby only maps rename to rb_w32_urename for its own sources. Unlike the C runtime's
@@ -721,16 +735,13 @@ bs_test_euid_set(VALUE self, VALUE uid)
  * just as well modify the source directly.
  */
 static bool
-bs_trusted_owner_p(int cache_fd, int current_fd)
+bs_trusted_owner_p(const struct stat *cache_stat, int current_fd)
 {
 #ifdef _WIN32
   return true;
 #else
   struct stat statbuf;
-  if (fstat(cache_fd, &statbuf) < 0) {
-    return false;
-  }
-  uid_t cache_owner = statbuf.st_uid;
+  uid_t cache_owner = cache_stat->st_uid;
   if (cache_owner == current_euid || cache_owner == 0) {
     return true;
   }
@@ -787,9 +798,9 @@ open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, co
   int fd, res;
 
   if (readonly || !revalidation) {
-    fd = bs_open_noatime(path, O_RDONLY);
+    fd = bs_open_noatime(path, O_RDONLY | BS_CACHE_OPEN_FLAGS);
   } else {
-    fd = bs_open_noatime(path, O_RDWR);
+    fd = bs_open_noatime(path, O_RDWR | BS_CACHE_OPEN_FLAGS);
   }
 
   if (fd < 0) {
@@ -800,7 +811,13 @@ open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, co
   setmode(fd, O_BINARY);
   #endif
 
-  if (!bs_trusted_owner_p(fd, current_fd)) {
+  struct stat cache_stat;
+  if (fstat(fd, &cache_stat) < 0 || !S_ISREG(cache_stat.st_mode)) {
+    close(fd);
+    return CACHE_MISS;
+  }
+
+  if (!bs_trusted_owner_p(&cache_stat, current_fd)) {
     close(fd);
     return CACHE_UNTRUSTED;
   }

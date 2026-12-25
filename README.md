@@ -417,6 +417,9 @@ As a safeguard, bootsnap ignores cache entries that aren't owned by a trusted us
 Ignored entries are reported as `:untrusted` [instrumentation](#instrumentation) events, and a warning is emitted
 the first time it happens in a process.
 
+This check is a safeguard against misconfigured permissions, not a security boundary. See the
+[security policy](SECURITY.md) for what is and isn't considered a vulnerability.
+
 ## Known issues
 
 ### QEMU environments

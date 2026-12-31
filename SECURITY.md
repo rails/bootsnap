@@ -45,9 +45,9 @@ The following are not considered vulnerabilities:
 - Issues that require write access to the source files, the load path, the installed gems or the environment.
 - Cache directories that are group or world-writable because of the umask or the location chosen by the user.
 
-Bootsnap should still handle a corrupted cache gracefully, by treating it as a cache miss. Crashes or hangs
-caused by malformed cache files are welcome as regular [issues](https://github.com/rails/bootsnap/issues) or
-pull requests.
+Bootsnap detects cache entries that are stale, truncated or written by another version, and recompiles them.
+It doesn't validate the contents of the cache files it trusts any further: like the compiled code they contain,
+they are assumed to be well formed. Crashes or hangs caused by malformed cache files aren't considered bugs.
 
 ### In scope
 

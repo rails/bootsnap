@@ -261,6 +261,30 @@ class CompileCacheArchiveTest < Minitest::Test
     Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
   end
 
+  def test_untrusted_archive_index_is_not_read
+    skip("Requires a source file owned by root") unless File.exist?("/etc/hosts") && File.stat("/etc/hosts").uid == 0
+    skip("Files owned by root are always trusted") if Process.euid == 0
+
+    root = File.join(@tmp_dir, "root")
+    source = File.join(root, "lib/hosts.rb")
+    FileUtils.mkdir_p(File.dirname(source))
+    File.symlink("/etc/hosts", source)
+    path = File.join(@tmp_dir, "archive")
+    Archive.new(path, root, true).write({source => fake_entry("a" * 40)})
+    corrupted = File.binread(path)
+    corrupted[48, 4] = [0x7fffffff].pack("L") # path_offset of the only entry
+    File.binwrite(path, corrupted)
+
+    Native._test_euid = Process.euid + 1
+    capture_io do
+      assert_nil Archive.new(path, root, false).fetch(source, TestHandler, nil, false)
+    end
+    assert_equal [[:untrusted, source]], @events
+  ensure
+    Native._test_euid = nil if Native.respond_to?(:_test_euid=)
+    Bootsnap.instance_variable_set(:@untrusted_cache_warned, nil)
+  end
+
   def test_yaml_archive_keeps_safe_load_rules
     with_yaml_cache do
       Archives.setup(development_mode: true, readonly: false)

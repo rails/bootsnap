@@ -1931,16 +1931,23 @@ bs_archive_lookup(const struct bs_archive *archive, const char *rel, size_t rel_
   return NULL;
 }
 
-/* Maps the archive and finds the entry for `path`, a file under its root. */
+/* Maps the archive and finds the entry for `path`, a file under its root. Like any
+ * cache file, the archive is assumed to be well formed once trusted, so its index
+ * isn't read before that. */
 static const struct bs_archive_index_entry *
-bs_archive_find(VALUE self, struct bs_archive *archive, VALUE path_v, struct bs_cache_key *current_key, struct stat *current_stat)
+bs_archive_find(VALUE self, struct bs_archive *archive, VALUE path_v, struct bs_cache_key *current_key, struct stat *current_stat, bool *untrusted)
 {
+  *untrusted = false;
   if (RSTRING_LEN(path_v) <= archive->prefix_len) return NULL;
   if (!bs_archive_map(self, archive)) return NULL;
   bs_archive_touch(self);
 
   const char *errno_provenance = NULL;
   if (stat_current_file(RSTRING_PTR(path_v), current_key, current_stat, &errno_provenance) < 0) return NULL;
+  if (!bs_archive_trusted_p(archive, current_stat)) {
+    *untrusted = true;
+    return NULL;
+  }
   return bs_archive_lookup(archive, RSTRING_PTR(path_v) + archive->prefix_len, RSTRING_LEN(path_v) - archive->prefix_len);
 }
 
@@ -1991,14 +1998,15 @@ bs_archive_fetch(VALUE self, VALUE path_v, VALUE handler, VALUE args, VALUE dire
   const char *path = RSTRING_PTR(path_v);
   struct bs_cache_key current_key;
   struct stat current_stat;
-  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat);
-  if (!entry) return Qnil;
-  if (!bs_archive_trusted_p(archive, &current_stat)) {
+  bool untrusted;
+  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat, &untrusted);
+  if (untrusted) {
     bs_instrumentation(sym_untrusted, path_v);
     int exception_tag = bs_warn_untrusted_cache(RSTRING_PTR(archive->path));
     if (exception_tag) rb_jump_tag(exception_tag);
     return Qnil;
   }
+  if (!entry) return Qnil;
 
   /* Handlers run Ruby code that may unmap the archive, so `entry` isn't used after. */
   size_t entry_size = entry->entry_size;
@@ -2078,8 +2086,9 @@ bs_archive_fresh_entry(VALUE self, VALUE path_v)
   const char *path = RSTRING_PTR(path_v);
   struct bs_cache_key current_key;
   struct stat current_stat;
-  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat);
-  if (!entry || !bs_archive_trusted_p(archive, &current_stat)) return Qnil;
+  bool untrusted;
+  const struct bs_archive_index_entry *entry = bs_archive_find(self, archive, path_v, &current_key, &current_stat, &untrusted);
+  if (!entry) return Qnil;
 
   size_t entry_size = entry->entry_size;
   VALUE entry_v = rb_str_buf_new(entry_size);

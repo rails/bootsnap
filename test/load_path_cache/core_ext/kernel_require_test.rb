@@ -32,6 +32,32 @@ module Bootsnap
       end
     end
 
+    def test_setup_after_ractor_creation
+      skip("Need a working Process.fork to test in isolation") unless Process.respond_to?(:fork)
+      skip("Ractor unavailable") unless defined?(Ractor)
+      begin
+        assert_nil LoadPathCache.load_path_cache
+        cache = Tempfile.new("cache")
+        pid = Process.fork do
+          Warning[:experimental] = false
+          ractor = Ractor.new { 1 }
+          ractor.respond_to?(:value) ? ractor.value : ractor.take
+
+          LoadPathCache.setup(cache_path: cache.path, development_mode: true, ignore_directories: nil)
+          dir = File.realpath(Dir.mktmpdir)
+          $LOAD_PATH.push(dir)
+          FileUtils.touch("#{dir}/a.rb")
+          assert require("a")
+          FileUtils.rm_rf(dir)
+        end
+        _, status = Process.wait2(pid)
+        assert_predicate status, :success?
+      ensure
+        cache&.close
+        cache&.unlink
+      end
+    end
+
     def test_unload_cache_from_require_on_cache_hit
       skip("Need a working Process.fork to test in isolation") unless Process.respond_to?(:fork)
       begin

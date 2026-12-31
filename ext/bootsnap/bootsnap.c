@@ -12,6 +12,7 @@
  */
 
 #include "ruby.h"
+#include "ruby/encoding.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <sys/types.h>
@@ -20,6 +21,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <limits.h>
+#include <stdlib.h>
 
 #ifndef RBIMPL_ATTR_NORETURN
 #define RBIMPL_ATTR_NORETURN()
@@ -33,6 +36,28 @@
 
 #ifndef O_NOATIME
 #define O_NOATIME 0
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
+
+/* Opening a FIFO would block, and a symlink could point to any file owned by a
+ * trusted user, so cache files are only read from regular files at their path. */
+#ifdef _WIN32
+#define BS_CACHE_OPEN_FLAGS 0
+#else
+#define BS_CACHE_OPEN_FLAGS (O_NONBLOCK | O_NOFOLLOW)
+#endif
+
+#ifdef _WIN32
+/* Ruby only maps rename to rb_w32_urename for its own sources. Unlike the C runtime's
+ * rename, it replaces an existing file. */
+#define bs_rename(from, to) rb_w32_urename(from, to)
+#else
+#define bs_rename(from, to) rename(from, to)
 #endif
 
 #ifndef HAVE_RUBY_XFREE_SIZED
@@ -83,7 +108,7 @@ struct bs_cache_key {
 STATIC_ASSERT(sizeof(struct bs_cache_key) == KEY_SIZE);
 
 /* Effectively a schema version. Bumping invalidates all previous caches */
-static const uint32_t bootsnap_cache_version = 8;
+static const uint32_t bootsnap_cache_version = 9;
 
 /* Invalidates cache when switching ruby version, platform or ABI */
 static uint64_t base_ruby_version_digest = 0;
@@ -113,6 +138,9 @@ static bool revalidation = false;
 static bool perm_issue = false;
 
 static ID id_storage_to_output, id_input_to_output, id_input_to_storage;
+#ifdef _WIN32
+static ID id_realpath;
+#endif
 
 /* Functions exposed as module functions on Bootsnap::CompileCache::Native */
 static VALUE bs_instrumentation_enabled_set(VALUE self, VALUE enabled);
@@ -287,6 +315,9 @@ Init_bootsnap(void)
   id_storage_to_output = rb_intern("storage_to_output");
   id_input_to_output = rb_intern("input_to_output");
   id_input_to_storage = rb_intern("input_to_storage");
+#ifdef _WIN32
+  id_realpath = rb_intern("realpath");
+#endif
 
   rb_define_singleton_method(rb_mBootsnap, "rb_get_path", bs_rb_get_path, 1);
 
@@ -704,16 +735,13 @@ bs_test_euid_set(VALUE self, VALUE uid)
  * just as well modify the source directly.
  */
 static bool
-bs_trusted_owner_p(int cache_fd, int current_fd)
+bs_trusted_owner_p(const struct stat *cache_stat, int current_fd)
 {
 #ifdef _WIN32
   return true;
 #else
   struct stat statbuf;
-  if (fstat(cache_fd, &statbuf) < 0) {
-    return false;
-  }
-  uid_t cache_owner = statbuf.st_uid;
+  uid_t cache_owner = cache_stat->st_uid;
   if (cache_owner == current_euid || cache_owner == 0) {
     return true;
   }
@@ -770,9 +798,9 @@ open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, co
   int fd, res;
 
   if (readonly || !revalidation) {
-    fd = bs_open_noatime(path, O_RDONLY);
+    fd = bs_open_noatime(path, O_RDONLY | BS_CACHE_OPEN_FLAGS);
   } else {
-    fd = bs_open_noatime(path, O_RDWR);
+    fd = bs_open_noatime(path, O_RDWR | BS_CACHE_OPEN_FLAGS);
   }
 
   if (fd < 0) {
@@ -783,7 +811,13 @@ open_cache_file(const char * path, struct bs_cache_key * key, int current_fd, co
   setmode(fd, O_BINARY);
   #endif
 
-  if (!bs_trusted_owner_p(fd, current_fd)) {
+  struct stat cache_stat;
+  if (fstat(fd, &cache_stat) < 0 || !S_ISREG(cache_stat.st_mode)) {
+    close(fd);
+    return CACHE_MISS;
+  }
+
+  if (!bs_trusted_owner_p(&cache_stat, current_fd)) {
     close(fd);
     return CACHE_UNTRUSTED;
   }
@@ -818,13 +852,32 @@ struct iseq_load_data {
   const char * buffer;
   size_t size;
   VALUE path;
+  bool resolve_realpath;
 };
+
+static VALUE
+bs_realpath(VALUE path)
+{
+#ifdef _WIN32
+  /* Like Ruby's File.realpath, don't use realpath(3) on Windows, it mishandles drive letters. */
+  return rb_funcall(rb_cFile, id_realpath, 1, path);
+#else
+  char resolved[PATH_MAX];
+  if (!realpath(StringValueCStr(path), resolved)) {
+    return path;
+  }
+  VALUE realpath_v = rb_str_new_cstr(resolved);
+  rb_enc_associate(realpath_v, rb_filesystem_encoding());
+  return realpath_v;
+#endif
+}
 
 static VALUE
 try_iseq_load_from_binary(VALUE arg)
 {
   struct iseq_load_data * data = (struct iseq_load_data *)arg;
-  return rb_iseq_load_from_binary(data->buffer, data->size, data->path, data->path);
+  VALUE realpath = data->resolve_realpath ? bs_realpath(data->path) : data->path;
+  return rb_iseq_load_from_binary(data->buffer, data->size, data->path, realpath);
 }
 
 #define ISEQ_BUFFER_MIN_CAPA (4 * 1024)
@@ -895,15 +948,17 @@ fetch_cached_iseq(int fd, ssize_t data_size, VALUE handler, VALUE args, VALUE * 
     *errno_provenance = "bs_fetch:fetch_cached_iseq:read";
     return ERROR_WITH_ERRNO;
   }
-  if (nread != data_size) {
+  if (nread != data_size || nread == 0) {
     iseq_buffer_release(buffer, data_size);
     return CACHE_STALE;
   }
 
+  /* The trailing byte is set by ISeq::Compiler#input_to_storage. */
   struct iseq_load_data data = {
     .buffer = buffer,
-    .size = (size_t)nread,
+    .size = (size_t)nread - 1,
     .path = args,
+    .resolve_realpath = buffer[nread - 1] != 0,
   };
   int state;
   *output_data = rb_protect(try_iseq_load_from_binary, (VALUE)&data, &state);
@@ -1077,8 +1132,11 @@ atomic_write_cache_file(char * path, struct bs_cache_key * key, VALUE data, cons
 
   close(fd);
 
-  ret = rename(tmp_path, path);
+  ret = bs_rename(tmp_path, path);
   if (ret < 0) {
+    int previous_errno = errno;
+    unlink(tmp_path);
+    errno = previous_errno;
     *errno_provenance = "bs_fetch:atomic_write_cache_file:rename";
     return -1;
   }

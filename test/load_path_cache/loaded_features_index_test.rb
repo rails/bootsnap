@@ -130,6 +130,20 @@ module Bootsnap
         refute(index.key?("minitest/autorun.so"))
       end
 
+      def test_initial_state_requires_load_path_boundary
+        $LOAD_PATH.push("/a/lib", "/b/lib/")
+        $LOADED_FEATURES.push("/a/lib_ext/foo.rb", "/b/lib/bar.rb")
+        index = LoadedFeaturesIndex.new
+        refute(index.key?("ext/foo"))
+        refute(index.key?("ar"))
+        assert(index.key?("bar"))
+      ensure
+        $LOAD_PATH.delete("/a/lib")
+        $LOAD_PATH.delete("/b/lib/")
+        $LOADED_FEATURES.delete("/a/lib_ext/foo.rb")
+        $LOADED_FEATURES.delete("/b/lib/bar.rb")
+      end
+
       def test_ignores_absolute_paths
         path = "#{Dir.mktmpdir}/bundler.rb"
         assert_nil @index.cursor(path)

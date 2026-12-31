@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "open3"
 
 class CompileCacheYAMLTest < Minitest::Test
   include TmpdirHelper
@@ -182,6 +183,14 @@ class CompileCacheYAMLTest < Minitest::Test
     end
   end
 
+  def test_load_file_uses_cache_compiled_by_unsafe_load_file
+    Help.set_file("a.yml", "foo: [bar]\n", 100)
+    assert_equal({"foo" => ["bar"]}, FakeYaml.unsafe_load_file("a.yml"))
+
+    Bootsnap::CompileCache::YAML::SafeLoad.expects(:input_to_output).never
+    2.times { assert_equal({"foo" => ["bar"]}, FakeYaml.load_file("a.yml")) }
+  end
+
   def test_precompile_regexp
     Help.set_file("a.yml", ::YAML.dump(foo: /bar/), 100)
     assert Bootsnap::CompileCache::YAML.precompile("a.yml")
@@ -291,6 +300,34 @@ class CompileCacheYAMLTest < Minitest::Test
     assert_equal({"foo" => "bbb"}, FakeYaml.load_file("a.yml"))
   ensure
     Bootsnap::CompileCache::Native.revalidation = false
+  end
+
+  def test_non_main_ractor_falls_back_to_psych
+    skip("Ractor unavailable") unless defined?(Ractor)
+
+    Help.set_file("a.yml", "foo: bar\n", 100)
+    # Starting a Ractor leaves the process in multi-Ractor mode, which made later tests hang on CI.
+    script = <<~RUBY
+      require "yaml"
+      require "bootsnap"
+      require "bootsnap/compile_cache/yaml"
+      Bootsnap::CompileCache::YAML.init!
+      module FakeYaml
+        Fallback = Class.new(StandardError)
+        def self.load_file(_path) = raise(Fallback)
+      end
+      FakeYaml.singleton_class.prepend(Bootsnap::CompileCache::YAML::Patch)
+      Warning[:experimental] = false
+      ractor = Ractor.new(File.realpath("a.yml").freeze) { |path| FakeYaml.load_file(path) }
+      begin
+        ractor.respond_to?(:value) ? ractor.value : ractor.take
+      rescue Ractor::RemoteError => error
+        print error.cause.class
+      end
+    RUBY
+    output, error, status = Open3.capture3(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+    assert_predicate status, :success?, error
+    assert_equal "FakeYaml::Fallback", output
   end
 
   def test_precompile_with_unsupported_psych

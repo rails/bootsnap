@@ -14,6 +14,8 @@ module Bootsnap
         Encoding::UTF_8,
       ].freeze
 
+      SUPPORTED_OPTIONS = %i[symbolize_names freeze].freeze
+
       SAFE_FLAG = 1
       UNSAFE_FLAG = 0
 
@@ -70,7 +72,7 @@ module Bootsnap
 
           if (kwargs = args.first)
             return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
+            return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
           end
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
@@ -86,7 +88,7 @@ module Bootsnap
 
           if (kwargs = args.first)
             return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
+            return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
           end
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
@@ -96,7 +98,6 @@ module Bootsnap
       end
 
       class << self
-        attr_accessor(:supported_options)
         attr_reader(:implementation, :cache_dir)
 
         def cache_dir=(cache_dir)
@@ -203,16 +204,6 @@ module Bootsnap
             end
             const_set(:NoTagsVisitor, visitor)
           end
-
-          self.supported_options = []
-          params = ::YAML.method(:load).parameters
-          if params.include?([:key, :symbolize_names])
-            supported_options << :symbolize_names
-          end
-          if params.include?([:key, :freeze])
-            supported_options << :freeze
-          end
-          supported_options.freeze
         end
 
         def strict_load(payload, filename: nil)

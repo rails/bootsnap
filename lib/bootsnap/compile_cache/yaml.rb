@@ -14,6 +14,8 @@ module Bootsnap
         Encoding::UTF_8,
       ].freeze
 
+      SUPPORTED_OPTIONS = %i[symbolize_names freeze].freeze
+
       SAFE_FLAG = 1
       UNSAFE_FLAG = 0
 
@@ -62,41 +64,24 @@ module Bootsnap
       end
 
       module Patch
-        def load_file(path, *args)
+        def load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-
-          return super if args.size > 1
-
-          if (kwargs = args.first)
-            return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
-          end
+          return super unless CompileCache::YAML.supported_options?(kwargs)
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
         end
 
-        ruby2_keywords :load_file
-
-        def unsafe_load_file(path, *args)
+        def unsafe_load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-
-          return super if args.size > 1
-
-          if (kwargs = args.first)
-            return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - CompileCache::YAML.supported_options).empty?
-          end
+          return super unless CompileCache::YAML.supported_options?(kwargs)
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
         end
-
-        ruby2_keywords :unsafe_load_file
       end
 
       class << self
-        attr_accessor(:supported_options)
         attr_reader(:implementation, :cache_dir)
 
         def cache_dir=(cache_dir)
@@ -172,14 +157,15 @@ module Bootsnap
           def main_ractor?
             Ractor.main?
           end
-        elsif defined?(Ractor)
+        else
           def main_ractor?
             Ractor.current == Ractor.main
           end
-        else
-          def main_ractor?
-            true
-          end
+        end
+
+        def supported_options?(kwargs)
+          kwargs.each_key { |key| return false unless SUPPORTED_OPTIONS.include?(key) }
+          true
         end
 
         # Psych transcodes strings to `Encoding.default_internal`, which the cache doesn't account for.
@@ -203,16 +189,6 @@ module Bootsnap
             end
             const_set(:NoTagsVisitor, visitor)
           end
-
-          self.supported_options = []
-          params = ::YAML.method(:load).parameters
-          if params.include?([:key, :symbolize_names])
-            supported_options << :symbolize_names
-          end
-          if params.include?([:key, :freeze])
-            supported_options << :freeze
-          end
-          supported_options.freeze
         end
 
         def strict_load(payload, filename: nil)

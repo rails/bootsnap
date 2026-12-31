@@ -187,8 +187,6 @@ class CompileCacheYAMLTest < Minitest::Test
   end
 
   def test_load_file_symbolize_names_after_unsafe_cache
-    skip unless ::Bootsnap::CompileCache::YAML.supported_options.include?(:symbolize_names)
-
     Help.set_file("a.yml", "---\nfoo: bar", 100)
 
     kwargs = {symbolize_names: true}
@@ -368,8 +366,6 @@ class CompileCacheYAMLTest < Minitest::Test
   end
 
   def test_cache_hit_options
-    skip unless ::Bootsnap::CompileCache::YAML.supported_options.include?(:freeze)
-
     Help.set_file("a.yml", "foo: [bar]\n", 100)
     FakeYaml.load_file("a.yml")
 

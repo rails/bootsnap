@@ -29,7 +29,6 @@ if %w[ruby truffleruby].include?(RUBY_ENGINE)
 
       "-Wno-unused-parameter", # VALUE self has to be there but we don't care what it is.
       "-Wno-keyword-macro", # hiding return
-      "-Wno-gcc-compat", # ruby.h 2.6.0 on macos 10.14, dunno
       "-Wno-compound-token-split-by-macro",
     ])
   end

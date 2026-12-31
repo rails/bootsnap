@@ -1266,7 +1266,7 @@ bs_fetch(char *path, VALUE path_v, char *cache_path, VALUE handler, VALUE args, 
 
   VALUE status = Qfalse;
   VALUE input_data = Qfalse;   /* data read from source file, e.g. YAML or ruby source */
-  VALUE storage_data; /* compiled data, e.g. msgpack / binary iseq */
+  VALUE storage_data; /* compiled data, e.g. serialized YAML / binary iseq */
   VALUE output_data;  /* return data, e.g. ruby hash or loaded iseq */
 
   VALUE exception; /* ruby exception object to raise instead of returning */
@@ -1459,7 +1459,7 @@ bs_precompile(char *path, VALUE path_v, char *cache_path, VALUE handler)
   const char *errno_provenance = NULL;
 
   VALUE input_data = Qfalse;   /* data read from source file, e.g. YAML or ruby source */
-  VALUE storage_data; /* compiled data, e.g. msgpack / binary iseq */
+  VALUE storage_data; /* compiled data, e.g. serialized YAML / binary iseq */
 
   /* Open the source file and generate a cache key for it */
   current_fd = open_current_file(path, &current_key, &current_stat, &errno_provenance);

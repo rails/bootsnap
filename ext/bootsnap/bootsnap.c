@@ -33,6 +33,20 @@
 #ifndef O_NOATIME
 #define O_NOATIME 0
 #endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
+
+/* Opening a FIFO would block, and a symlink could point to any file owned by a
+ * trusted user, so cache files are only read from regular files at their path. */
+#ifdef _WIN32
+#define BS_CACHE_OPEN_FLAGS 0
+#else
+#define BS_CACHE_OPEN_FLAGS (O_NONBLOCK | O_NOFOLLOW)
+#endif
 
 #ifdef _WIN32
 /* Ruby only maps rename to rb_w32_urename for its own sources. Unlike the C runtime's
@@ -771,16 +785,12 @@ bs_trusted_cache_owner_p(uid_t cache_owner, const struct stat *source_stat)
 #endif
 
 static bool
-bs_trusted_owner_p(int cache_fd, const struct stat *source_stat)
+bs_trusted_owner_p(const struct stat *cache_stat, const struct stat *source_stat)
 {
 #ifdef _WIN32
   return true;
 #else
-  struct stat statbuf;
-  if (fstat(cache_fd, &statbuf) < 0) {
-    return false;
-  }
-  return bs_trusted_cache_owner_p(statbuf.st_uid, source_stat);
+  return bs_trusted_cache_owner_p(cache_stat->st_uid, source_stat);
 #endif
 }
 
@@ -820,9 +830,9 @@ open_cache_file(const char *path, struct bs_cache_key *key, const struct stat *s
   int fd, res;
 
   if (readonly || !revalidation) {
-    fd = bs_open_noatime(path, O_RDONLY);
+    fd = bs_open_noatime(path, O_RDONLY | BS_CACHE_OPEN_FLAGS);
   } else {
-    fd = bs_open_noatime(path, O_RDWR);
+    fd = bs_open_noatime(path, O_RDWR | BS_CACHE_OPEN_FLAGS);
   }
 
   if (fd < 0) {
@@ -833,7 +843,13 @@ open_cache_file(const char *path, struct bs_cache_key *key, const struct stat *s
   setmode(fd, O_BINARY);
   #endif
 
-  if (!bs_trusted_owner_p(fd, source_stat)) {
+  struct stat cache_stat;
+  if (fstat(fd, &cache_stat) < 0 || !S_ISREG(cache_stat.st_mode)) {
+    close(fd);
+    return CACHE_MISS;
+  }
+
+  if (!bs_trusted_owner_p(&cache_stat, source_stat)) {
     close(fd);
     return CACHE_UNTRUSTED;
   }
@@ -1635,7 +1651,7 @@ bs_input_to_storage(VALUE handler, VALUE args, VALUE input_data, VALUE pathval, 
 #define bs_archive_close_fd(fd) rb_w32_close(fd)
 #else
 #include <sys/mman.h>
-#define bs_archive_open(path) open(path, O_RDONLY | O_CLOEXEC)
+#define bs_archive_open(path) open(path, O_RDONLY | O_CLOEXEC | BS_CACHE_OPEN_FLAGS)
 #define bs_archive_close_fd(fd) close(fd)
 #endif
 
@@ -1885,7 +1901,7 @@ bs_archive_map(VALUE self, struct bs_archive *archive)
 
   struct stat statbuf;
   struct bs_archive_header header;
-  if (fstat(archive->fd, &statbuf) != 0 || !bs_archive_pread(archive->fd, &header, sizeof(header), 0) ||
+  if (fstat(archive->fd, &statbuf) != 0 || !S_ISREG(statbuf.st_mode) || !bs_archive_pread(archive->fd, &header, sizeof(header), 0) ||
       !bs_archive_header_valid_p(&header, (uint64_t)statbuf.st_size)) {
     return bs_archive_reset(self, archive, true);
   }

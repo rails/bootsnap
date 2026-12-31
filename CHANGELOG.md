@@ -1,5 +1,7 @@
 # Unreleased
 
+# 1.27.2
+
 * Fix stale cache entries never being replaced on Windows, causing files to be recompiled on every load.
 * Fix `require` raising `NoMethodError` on Ruby 4.0 if a Ractor was created before bootsnap was set up.
 * Fix `YAML.load_file` raising `Ractor::IsolationError` outside the main Ractor. It now falls back to Psych.

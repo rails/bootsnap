@@ -67,7 +67,7 @@ module Bootsnap
         def load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-          return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
+          return super unless CompileCache::YAML.supported_options?(kwargs)
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
         end
@@ -75,7 +75,7 @@ module Bootsnap
         def unsafe_load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-          return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
+          return super unless CompileCache::YAML.supported_options?(kwargs)
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
         end
@@ -161,6 +161,11 @@ module Bootsnap
           def main_ractor?
             Ractor.current == Ractor.main
           end
+        end
+
+        def supported_options?(kwargs)
+          kwargs.each_key { |key| return false unless SUPPORTED_OPTIONS.include?(key) }
+          true
         end
 
         # Psych transcodes strings to `Encoding.default_internal`, which the cache doesn't account for.

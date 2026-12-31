@@ -229,6 +229,46 @@ class CompileCacheTest < Minitest::Test
     assert(File.size(cp) > 32) # cache was overwritten
   end
 
+  def test_fifo_cache_file_is_a_miss
+    skip("Requires mkfifo") unless File.respond_to?(:mkfifo)
+
+    path = Help.set_file("a.rb", "a = a = 3", 100)
+    cp = Help.cache_path("#{@tmp_dir}-iseq", path)
+    FileUtils.mkdir_p(File.dirname(cp))
+    File.mkfifo(cp)
+    # Unblocks the test should opening the FIFO block.
+    unblocker = Process.spawn("sleep 5 && : > #{cp}")
+
+    calls = []
+    Bootsnap.instrumentation = ->(event, _path) { calls << event }
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    load(path)
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 4
+    assert_equal [:miss], calls
+    assert File.file?(cp)
+  ensure
+    if unblocker
+      Process.kill(:KILL, unblocker)
+      Process.wait(unblocker)
+    end
+  end
+
+  def test_symlinked_cache_file_is_a_miss
+    skip("Symlinks are followed on Windows") if /mswin|mingw/.match?(RbConfig::CONFIG["host_os"])
+
+    path = Help.set_file("a.rb", "a = a = 3", 100)
+    cp = Help.cache_path("#{@tmp_dir}-iseq", path)
+    FileUtils.mkdir_p(File.dirname(cp))
+    File.symlink(@tmp_dir, cp)
+
+    calls = []
+    Bootsnap.instrumentation = ->(event, _path) { calls << event }
+    load(path)
+    assert_equal [:miss], calls
+    assert File.file?(cp)
+    refute File.symlink?(cp)
+  end
+
   def test_instrumentation_hit
     file_path = Help.set_file("a.rb", "a = a = 3", 100)
     load(file_path)

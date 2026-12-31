@@ -1,5 +1,8 @@
 # Unreleased
 
+* Remove the deprecated `compile_cache_json` option of `Bootsnap.setup`, `json` option of
+  `Bootsnap::CompileCache.setup` and `--no-json` option of `bootsnap precompile`.
+
 # 2.0.0.beta1
 
 * Require Ruby 3.1 or newer.

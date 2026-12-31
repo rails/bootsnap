@@ -4,9 +4,11 @@ on:
   pull_request:
     branches:
       - main
+      - 1.x-stable
   push:
     branches:
       - main
+      - 1.x-stable
   schedule:
     - cron:  '45 4 * * *'
 

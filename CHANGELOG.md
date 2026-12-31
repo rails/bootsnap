@@ -11,6 +11,9 @@
 * `bootsnap precompile` now writes archives, and accepts `--clean` to delete the archives it didn't precompile,
   like those of gems that were updated or removed from the bundle.
 * Validate cache entries using `stat()` rather than opening source files, which is much faster on macOS.
+
+# 1.27.2
+
 * Fix stale cache entries never being replaced on Windows, causing files to be recompiled on every load.
 * Fix `require` raising `NoMethodError` on Ruby 4.0 if a Ractor was created before bootsnap was set up.
 * Fix `YAML.load_file` raising `Ractor::IsolationError` outside the main Ractor. It now falls back to Psych.
@@ -18,6 +21,7 @@
 * Fix the loaded features index wrongly matching load path entries that are a string prefix of another
   (e.g. `/x/lib_ext/foo.rb` recorded as `ext/foo.rb` under `/x/lib`).
 * Fix the realpath of files loaded through a symlink when using relocatable caches on Ruby 4.1+.
+* Only read cache files that are regular files, without following symlinks or blocking on FIFOs.
 
 # 1.27.1
 

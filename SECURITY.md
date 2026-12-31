@@ -13,7 +13,7 @@ Only the latest release receives security fixes.
 
 ## Security model
 
-Bootsnap is a cache for files the application loads anyway: Ruby sources, YAML and JSON files, and the
+Bootsnap is a cache for files the application loads anyway: Ruby sources, YAML files, and the
 locations of the features in the load path. It trusts the same things the application does, plus the
 directory it stores its caches in.
 

@@ -9,12 +9,7 @@ module Bootsnap
 
     Error = Class.new(StandardError)
 
-    def self.setup(cache_dir:, iseq:, yaml:, json: (json_unset = true), readonly: false, revalidation: false,
-                   development_mode: true)
-      unless json_unset
-        warn("Bootsnap::CompileCache.setup `json` argument is deprecated and has no effect")
-      end
-
+    def self.setup(cache_dir:, iseq:, yaml:, readonly: false, revalidation: false, development_mode: true)
       if iseq
         if supported?
           Bootsnap::CompileCache::ISeq.install!(cache_dir)

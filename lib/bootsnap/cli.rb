@@ -55,7 +55,7 @@ module Bootsnap
         paths = [[main_sources, exclude]]
 
         if compile_gemfile
-          # Gems that include JSON or YAML files usually don't put them in `lib/`.
+          # Gems that include YAML files usually don't put them in `lib/`.
           # So we look at the gem root.
           # Similarly, gems that include Rails engines generally file Ruby files in `app/`.
           # However some gems embed their tests, they're very unlikely to be loaded, so not worth precompiling.
@@ -288,11 +288,6 @@ module Bootsnap
           Delete the cache archives this run didn't precompile, like those of gems no longer in the bundle.
         HELP
         opts.on("--clean", help) { self.clean = true }
-
-        help = <<~HELP
-          Disable JSON precompilation. Deprecated.
-        HELP
-        opts.on("--no-json", help) { $stderr.puts("The --no-json option is deprecated and now a noop.") }
       end
     end
   end

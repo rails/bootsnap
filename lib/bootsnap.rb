@@ -80,13 +80,8 @@ module Bootsnap
       revalidation: false,
       compile_cache_iseq: true,
       compile_cache_yaml: true,
-      compile_cache_json: (compile_cache_json_unset = true),
       config_path: nil
     )
-      unless compile_cache_json_unset
-        warn("Bootsnap.setup `compile_cache_json` argument is deprecated and has no effect")
-      end
-
       self.app_root = app_root || infer_app_root(caller_locations(1))
       @cache_dir = "#{cache_dir}/bootsnap"
 

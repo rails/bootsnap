@@ -157,13 +157,9 @@ module Bootsnap
           def main_ractor?
             Ractor.main?
           end
-        elsif defined?(Ractor)
-          def main_ractor?
-            Ractor.current == Ractor.main
-          end
         else
           def main_ractor?
-            true
+            Ractor.current == Ractor.main
           end
         end
 

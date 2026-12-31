@@ -64,37 +64,21 @@ module Bootsnap
       end
 
       module Patch
-        def load_file(path, *args)
+        def load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-
-          return super if args.size > 1
-
-          if (kwargs = args.first)
-            return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
-          end
+          return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::SafeLoad, kwargs)
         end
 
-        ruby2_keywords :load_file
-
-        def unsafe_load_file(path, *args)
+        def unsafe_load_file(path, **kwargs)
           return super unless CompileCache::YAML.main_ractor?
           return super unless CompileCache::YAML.supported_internal_encoding?
-
-          return super if args.size > 1
-
-          if (kwargs = args.first)
-            return super unless kwargs.is_a?(Hash)
-            return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
-          end
+          return super unless (kwargs.keys - SUPPORTED_OPTIONS).empty?
 
           CompileCache::YAML.fetch(File.realpath(path), CompileCache::YAML::UnsafeLoad, kwargs)
         end
-
-        ruby2_keywords :unsafe_load_file
       end
 
       class << self
